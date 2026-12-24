@@ -44,7 +44,7 @@ const RATIO_TABLE = Object.freeze({
   '21:9': [1536, 656],
 })
 
-export const SERVER_INFO = Object.freeze({name: 'art-sense', version: '1.2.0'})
+export const SERVER_INFO = Object.freeze({name: 'art-sense', version: '1.2.1'})
 
 export function normalizeRatioKey(value) {
   if (typeof value !== 'string') return null

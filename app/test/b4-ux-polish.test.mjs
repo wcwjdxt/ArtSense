@@ -256,11 +256,11 @@ test('界面文案去工程化：开发术语已替换为可读中文', () => {
   }
 })
 
-test('版本与文档：发布版本 1.2.0 且 README 覆盖新特性', () => {
+test('版本与文档：发布版本 1.2.1 且 README 覆盖新特性', () => {
   const plugin = JSON.parse(readText(repoFile('plugin.json')))
-  assert.equal(plugin.version, '1.2.0')
+  assert.equal(plugin.version, '1.2.1')
   const server = readText(repoFile('server', 'mcp-server.mjs'))
-  assert.match(server, /version: '1\.2\.0'/)
+  assert.match(server, /version: '1\.2\.1'/)
 
   const readme = readText(repoFile('README.md'))
   assert.match(readme, /失败任务直接出现在画布上/)
