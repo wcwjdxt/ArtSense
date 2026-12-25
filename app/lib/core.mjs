@@ -376,7 +376,7 @@ export function createSop(options = {}) {
       if (typeof value !== 'string') return '';
       return value
         .normalize('NFC')
-        .replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]+/g, '')
+        .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>:"/\\|?*]+/g, '')
         .replace(/\s+/g, '-')
         .replace(/^-+|-+$/g, '')
         .replace(/^\.+|\.+$/g, '')

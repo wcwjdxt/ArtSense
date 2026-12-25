@@ -657,8 +657,8 @@ test('出图采用 YYYYMMDD_项目名_底模版本_序号 命名，且作品库�
     sidecar,
     recipe_id: 'studio-abc1234567',
     project_slug: 'studio',
-    project_label: '知画',
-    model_tag: 'Krea2-Anime',
+    project_label: '知\u200b画',
+    model_tag: 'Krea2-\u202eAnime',
     verdict: 'pending',
   })
   assert.match(rec.canonical_name, /^\d{8}_知画_Krea2-Anime_01\.png$/)

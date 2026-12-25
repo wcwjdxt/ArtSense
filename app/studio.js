@@ -2827,6 +2827,46 @@ export function studio({
    ...(family?{family}:{}),...(editSource?{editSource}:{}),...(familyTrace?{familyTrace}:{}),
    ...(lockedLocalEdit?{localEdit:structuredClone(lockedLocalEdit)}:{})}
  }
+ function buildRenderNameParts({job,plan,snapshot}={}){
+  const rawProj=typeof job?.project==='string'?job.project.trim():''
+  const strippedProj=rawProj.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>:"/\\|?*]+/g,'').trim()
+  const projectLabel=(!strippedProj||strippedProj.toLowerCase()==='studio'||strippedProj.toLowerCase()==='default')
+   ?'知画'
+   :strippedProj.slice(0,12)
+  const rawBase=String(snapshot?.base||plan?.familyTrace?.base||job?.renderRecord?.base||job?.familyTrace?.base||'').trim()
+  const stem=rawBase.replace(/^.*[\\/]/,'').replace(/\.(?:safetensors|ckpt|gguf|bin|pt)$/i,'')
+  const fam=String(plan?.family||plan?.familyTrace?.family||job?.family||job?.familyTrace?.family||'').toLowerCase()
+  const lower=stem.toLowerCase()
+  const isEdit=Boolean(plan?.localEdit||plan?.editSource||job?.localEdit||job?.editSource)
+  let modelTag=''
+  if(fam==='krea2'||/krea\s*2|k2/i.test(lower)){
+   modelTag=/anime|illustrious|niji|二次元/i.test(lower)?'Krea2-Anime':(/turbo/i.test(lower)?'Krea2-Turbo':'Krea2-Base')
+  }else if(fam==='qwen'||/qwen/i.test(lower)){
+   if(isEdit||/edit/i.test(lower))modelTag='Qwen-Edit'
+   else{
+    const ver=lower.match(/25\d{2}/)
+    modelTag=ver?`Qwen-${ver[0]}`:'Qwen-Image'
+   }
+  }else if(fam==='moss'||/moss/i.test(lower)){
+   modelTag=(/8step|8-step|turbo/i.test(lower)||plan?.acceleration?.accelerated)?'MOSS-8Step':'MOSS-Base'
+  }else if(fam==='fibo2'||/fibo/i.test(lower)){
+   modelTag=(isEdit||/edit/i.test(lower))?'FIBO2-Edit':'FIBO2'
+  }else if(/seedvr2/i.test(lower)){
+   modelTag=/7b/i.test(lower)?'SeedVR2-7B':(/3b/i.test(lower)?'SeedVR2-3B':'SeedVR2')
+  }else{
+   const cleaned=stem
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,'')
+    .replace(/(?:^|[-_.])(?:fp8|fp16|bf16|fp32|e4m3fn|e5m2|scaled|pruned|emaonly|q\d(?:_k(?:_[msl])?)?|k_m|k_s)(?=$|[-_.])/gi,'')
+    .replace(/[\s_]+/g,'-')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff.-]+/g,'')
+    .replace(/-+/g,'-')
+    .replace(/^[-.]+|[-.]+$/g,'')
+    .slice(0,18)
+   const wfShort=String(plan?.id||job?.workflow||'').replace(/^studio\d*[-_]/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff-]+/g,'').slice(0,16)
+   modelTag=cleaned||wfShort||'Model'
+  }
+  return {project_label:projectLabel,model_tag:modelTag}
+ }
  let busy=false
  async function execute(j,p){
   const outputDir=path.join(root,'renders',j.id)
@@ -2930,49 +2970,8 @@ export function studio({
     j.stage='自动登记';save()
     if(!out.metadataPath)throw Error('未收到登记文件，原始产物保留在任务目录')
     j.metadataPath=out.metadataPath;save()
-    const projectLabel=(()=>{
-     const rawProj=typeof j.project==='string'?j.project.trim():''
-     if(!rawProj||rawProj.toLowerCase()==='studio'||rawProj.toLowerCase()==='default')return '知画'
-     return rawProj.replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]+/g,'').slice(0,12)||'知画'
-    })()
-    const modelTag=(()=>{
-     const rawBase=String(snapshot?.base||p.familyTrace?.base||'').trim()
-     const stem=rawBase.replace(/^.*[\\/]/,'').replace(/\.(?:safetensors|ckpt|gguf|bin|pt)$/i,'')
-     const fam=String(p.family||p.familyTrace?.family||'').toLowerCase()
-     const lower=stem.toLowerCase()
-     if(fam==='krea2'||/krea\s*2|k2/i.test(lower)){
-      if(/anime|illustrious|niji|二次元/i.test(lower))return 'Krea2-Anime'
-      if(/turbo/i.test(lower))return 'Krea2-Turbo'
-      return 'Krea2-Base'
-     }
-     if(fam==='qwen'||/qwen/i.test(lower)){
-      if(p.localEdit||p.editSource||/edit/i.test(lower))return 'Qwen-Edit'
-      const ver=lower.match(/25\d{2}/)
-      return ver?`Qwen-${ver[0]}`:'Qwen-Image'
-     }
-     if(fam==='moss'||/moss/i.test(lower)){
-      return /8step|8-step|turbo/i.test(lower)||p.acceleration?.accelerated?'MOSS-8Step':'MOSS-Base'
-     }
-     if(fam==='fibo2'||/fibo/i.test(lower)){
-      return p.localEdit||p.editSource||/edit/i.test(lower)?'FIBO2-Edit':'FIBO2'
-     }
-     if(/seedvr2/i.test(lower)){
-      if(/7b/i.test(lower))return 'SeedVR2-7B'
-      if(/3b/i.test(lower))return 'SeedVR2-3B'
-      return 'SeedVR2'
-     }
-     const cleaned=stem
-      .replace(/(?:^|[-_.])(?:fp8|fp16|bf16|fp32|e4m3fn|e5m2|scaled|pruned|emaonly|q\d(?:_k(?:_[msl])?)?|k_m|k_s)(?=$|[-_.])/gi,'')
-      .replace(/[\s_]+/g,'-')
-      .replace(/[^a-zA-Z0-9\u4e00-\u9fff.-]+/g,'')
-      .replace(/-+/g,'-')
-      .replace(/^[-.]+|[-.]+$/g,'')
-      .slice(0,18)
-     if(cleaned)return cleaned
-     const wfShort=String(p.id||'').replace(/^studio\d*[-_]/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff-]+/g,'').slice(0,16)
-     return wfShort||'Model'
-    })()
-    const a=sop.recordRun({sidecar:out.metadataPath,recipe_id:p.recipe,project_slug:'studio',project_label:projectLabel,model_tag:modelTag,verdict:'pending'})
+    const nameParts=buildRenderNameParts({job:j,plan:p,snapshot})
+    const a=sop.recordRun({sidecar:out.metadataPath,recipe_id:p.recipe,project_slug:'studio',...nameParts,verdict:'pending'})
     const actual=artifactRecord(snapshot,()=>sop.resolveArtifactImage(a))
     if(!j.images.length){
      j.renderRecord=actual
@@ -3095,7 +3094,8 @@ export function studio({
   if(!j?.uncertain||busy)throw Error('任务无需核对或正在运行')
   busy=true
   try{
-   await reconcileJob(j,{client,save,record:metadataPath=>sop.recordRun({sidecar:metadataPath,recipe_id:j.recipe,project_slug:'studio',verdict:'pending'})})
+   const nameParts=buildRenderNameParts({job:j})
+   await reconcileJob(j,{client,save,record:metadataPath=>sop.recordRun({sidecar:metadataPath,recipe_id:j.recipe,project_slug:'studio',...nameParts,verdict:'pending'})})
    return {id:j.id,stage:j.stage,uncertain:!!j.uncertain,error:j.error,images:j.images.length}
   }finally{busy=false}
  }

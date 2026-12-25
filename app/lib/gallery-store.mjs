@@ -520,6 +520,7 @@ function appendSearchParts(value, parts, depth = 0) {
 
 function searchableText(item) {
   const parts = [item.id, item.section, item.source, ...item.sources, String(item.createdAt)]
+  if (item.fileName) parts.push(item.fileName)
   if (item.project) parts.push(item.project)
   if (item.jobId) parts.push(item.jobId)
   if (item.imageId) parts.push(item.imageId)
