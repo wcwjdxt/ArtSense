@@ -372,10 +372,32 @@ export function createSop(options = {}) {
     if (!SUPPORTED_IMAGE_EXTS.includes(sourceExt)) throw new Error('当前只归档 PNG/JPEG/WebP 产物并内嵌配方: ' + sourceExt);
     const projTitle = manifest.project_title;
     const projSlug = manifest.project_slug;
+    const cleanNamePart = (value, maxLen) => {
+      if (typeof value !== 'string') return '';
+      return value
+        .normalize('NFC')
+        .replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]+/g, '')
+        .replace(/\s+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .replace(/^\.+|\.+$/g, '')
+        .slice(0, maxLen);
+    };
+    const customProject = cleanNamePart(args.project_label, 12);
+    const customModel = cleanNamePart(args.model_tag, 20);
+    const useFriendlyNaming = Boolean(customProject && customModel);
+    const datePart = /^\d{8}/.test(String(manifest.batch_id || ''))
+      ? String(manifest.batch_id).slice(0, 8)
+      : (() => {
+        const d = new Date();
+        return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      })();
     let n = Math.max(0, ...manifest.artifacts.map((a) => Number(a.index) || 0)) + 1;
     let index; let target; let canonical;
     do {
-      index = pad2(n); canonical = `${manifest.batch_id}_${projSlug}_${recipeId}_${index}${sourceExt}`;
+      index = pad2(n);
+      canonical = useFriendlyNaming
+        ? `${datePart}_${customProject}_${customModel}_${index}${sourceExt}`
+        : `${manifest.batch_id}_${projSlug}_${recipeId}_${index}${sourceExt}`;
       target = path.join(path.dirname(source), canonical);
       n += 1;
     } while (fs.existsSync(target) && path.resolve(target) !== path.resolve(source));

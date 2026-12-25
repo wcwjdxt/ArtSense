@@ -199,7 +199,7 @@
   }
 
   function cardTitle(item) {
-    return shortText(item && item.title ? item.title : '', 22) || '未命名作品'
+    return shortText(item && item.title ? item.title : '', 38) || '未命名作品'
   }
 
   function shortcutLegend() {
@@ -538,6 +538,7 @@
     const manualVerdict = typeof raw.manualVerdict === 'string' && VERDICT_LABELS[raw.manualVerdict]
       ? raw.manualVerdict
       : ''
+    const fileName = cleanText(String(raw.fileName ?? '').replace(/^.*[\\/]/, ''), 120)
     return {
       kind: 'remote',
       id: raw.id,
@@ -550,7 +551,8 @@
       galleryIds: [raw.id],
       source,
       sources: sources.length ? sources : source ? [source] : [],
-      title: shortText(prompt, 60) || '作品 ' + raw.id.slice(0, 8),
+      fileName,
+      title: fileName || '作品 ' + raw.id.slice(0, 8),
       src: galleryImageUrl(raw.id),
       config: null,
       meta,
@@ -597,7 +599,7 @@
       ...remote,
       taskId: task.taskId,
       task: task.task,
-      title: task.title || remote.title,
+      title: remote.fileName || task.title || remote.title,
       src: remote.src || task.src,
       config: task.config || null,
       meta,

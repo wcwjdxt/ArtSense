@@ -2930,7 +2930,49 @@ export function studio({
     j.stage='自动登记';save()
     if(!out.metadataPath)throw Error('未收到登记文件，原始产物保留在任务目录')
     j.metadataPath=out.metadataPath;save()
-    const a=sop.recordRun({sidecar:out.metadataPath,recipe_id:p.recipe,project_slug:'studio',verdict:'pending'})
+    const projectLabel=(()=>{
+     const rawProj=typeof j.project==='string'?j.project.trim():''
+     if(!rawProj||rawProj.toLowerCase()==='studio'||rawProj.toLowerCase()==='default')return '知画'
+     return rawProj.replace(/[\u0000-\u001f\u007f-\u009f<>:"/\\|?*]+/g,'').slice(0,12)||'知画'
+    })()
+    const modelTag=(()=>{
+     const rawBase=String(snapshot?.base||p.familyTrace?.base||'').trim()
+     const stem=rawBase.replace(/^.*[\\/]/,'').replace(/\.(?:safetensors|ckpt|gguf|bin|pt)$/i,'')
+     const fam=String(p.family||p.familyTrace?.family||'').toLowerCase()
+     const lower=stem.toLowerCase()
+     if(fam==='krea2'||/krea\s*2|k2/i.test(lower)){
+      if(/anime|illustrious|niji|二次元/i.test(lower))return 'Krea2-Anime'
+      if(/turbo/i.test(lower))return 'Krea2-Turbo'
+      return 'Krea2-Base'
+     }
+     if(fam==='qwen'||/qwen/i.test(lower)){
+      if(p.localEdit||p.editSource||/edit/i.test(lower))return 'Qwen-Edit'
+      const ver=lower.match(/25\d{2}/)
+      return ver?`Qwen-${ver[0]}`:'Qwen-Image'
+     }
+     if(fam==='moss'||/moss/i.test(lower)){
+      return /8step|8-step|turbo/i.test(lower)||p.acceleration?.accelerated?'MOSS-8Step':'MOSS-Base'
+     }
+     if(fam==='fibo2'||/fibo/i.test(lower)){
+      return p.localEdit||p.editSource||/edit/i.test(lower)?'FIBO2-Edit':'FIBO2'
+     }
+     if(/seedvr2/i.test(lower)){
+      if(/7b/i.test(lower))return 'SeedVR2-7B'
+      if(/3b/i.test(lower))return 'SeedVR2-3B'
+      return 'SeedVR2'
+     }
+     const cleaned=stem
+      .replace(/(?:^|[-_.])(?:fp8|fp16|bf16|fp32|e4m3fn|e5m2|scaled|pruned|emaonly|q\d(?:_k(?:_[msl])?)?|k_m|k_s)(?=$|[-_.])/gi,'')
+      .replace(/[\s_]+/g,'-')
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fff.-]+/g,'')
+      .replace(/-+/g,'-')
+      .replace(/^[-.]+|[-.]+$/g,'')
+      .slice(0,18)
+     if(cleaned)return cleaned
+     const wfShort=String(p.id||'').replace(/^studio\d*[-_]/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff-]+/g,'').slice(0,16)
+     return wfShort||'Model'
+    })()
+    const a=sop.recordRun({sidecar:out.metadataPath,recipe_id:p.recipe,project_slug:'studio',project_label:projectLabel,model_tag:modelTag,verdict:'pending'})
     const actual=artifactRecord(snapshot,()=>sop.resolveArtifactImage(a))
     if(!j.images.length){
      j.renderRecord=actual

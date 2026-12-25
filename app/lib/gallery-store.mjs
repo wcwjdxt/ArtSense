@@ -1708,7 +1708,10 @@ export function createGalleryStore(root, options = {}) {
           item.projectKind = classifyProjectKind(resolvedProject, item.source)
           if (projectPrefs.covers[resolvedProject] === item.id) item.pinnedCover = true
         }
-        if (isOverviewFileName(path.basename(primaryPath))) item.isOverview = true
+        const baseName = path.basename(primaryPath)
+        const fileStem = path.basename(baseName, path.extname(baseName)).trim()
+        if (fileStem) item.fileName = fileStem
+        if (isOverviewFileName(baseName)) item.isOverview = true
       }
       return item
     })

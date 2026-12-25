@@ -604,3 +604,67 @@ test('安全加固与边界校验：PNG 解压炸弹、文件名清洗、深嵌�
   assert.equal(badJson.status, 400)
   assert.deepEqual(JSON.parse(badJson.body), {error: '请求 JSON 无效'})
 })
+
+test('出图采用 YYYYMMDD_项目名_底模版本_序号 命名，且作品库卡片优先显示干净文件名而非提示词', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artsense-naming-'))
+  t.after(() => removeTreeSync(root, {force: true}))
+
+  const {createSop} = await import('../lib/core.mjs')
+  const sop = createSop({workspaceRoot: root, workbenchDir: path.join(root, 'workflows')})
+  sop.ensure()
+  const outDir = path.join(root, 'renders', 'job-1')
+  fs.mkdirSync(outDir, {recursive: true})
+
+  // 构造最小合法 PNG
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = buf => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length, 0)
+    out.write(type, 4, 4, 'ascii')
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2
+  const pngBytes = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(Buffer.from([0, 0, 0, 0]))),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+  const srcImg = path.join(outDir, 'raw_00001_.png')
+  const sidecar = srcImg + '.json'
+  fs.writeFileSync(srcImg, pngBytes)
+  fs.writeFileSync(sidecar, JSON.stringify({
+    createdAt: '2026-12-25T12:00:00.000Z',
+    workflowId: 'studio23-krea2',
+    prompt: 'cyberpunk anime rain night',
+    artifacts: [{path: srcImg}],
+  }))
+
+  const rec = sop.recordRun({
+    sidecar,
+    recipe_id: 'studio-abc1234567',
+    project_slug: 'studio',
+    project_label: '知画',
+    model_tag: 'Krea2-Anime',
+    verdict: 'pending',
+  })
+  assert.match(rec.canonical_name, /^\d{8}_知画_Krea2-Anime_01\.png$/)
+
+  // 作品库源码接线：使用 fileName 作为卡片标题，不再把提示词当标题
+  const gallerySrc = readText(uiFile('c2-gallery.js'))
+  assert.match(gallerySrc, /title: fileName \|\| '作品 ' \+ raw\.id\.slice\(0, 8\)/)
+  assert.match(gallerySrc, /title: remote\.fileName \|\| task\.title \|\| remote\.title/)
+})
