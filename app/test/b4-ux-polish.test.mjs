@@ -5,7 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import zlib from 'node:zlib'
+import http from 'node:http'
 import {fileURLToPath} from 'node:url'
+import {base, handler} from '../index.js'
 import {createFeature as createAdminFeature} from '../lib/v2-admin.mjs'
 import {createService, createOnboardingTools, inferComfyFromStats, isLoopbackComfyUrl, readComfyConfig, resolveComfyUrl, writeComfyConfig} from '../service.js'
 import {readPngTextsFromBuffer} from '../lib/pngmeta.mjs'
@@ -569,4 +571,36 @@ test('安全加固与边界校验：PNG 解压炸弹、文件名清洗、深嵌�
     const embInferred = inferComfyFromStats({system: {argv: [embMain]}})
     assert.ok(embInferred?.startCmd?.includes('--windows-standalone-build'))
   }
+
+  // 动态重建与 HTTP 405 / 413 / 400 边界回归断言
+  const cfgSvc = createService({baseUrl: 'http://127.0.0.1:8188', online: async () => false, env: {}, dataRoot: root})
+  assert.equal((await cfgSvc.status()).state, 'missing')
+  writeComfyConfig(root, {root: '', startCmd: 'python -s main.py', source: 'manual'})
+  assert.equal((await cfgSvc.status()).state, 'stopped')
+  writeComfyConfig(root, {root: '', startCmd: '', source: 'manual'})
+  assert.equal((await cfgSvc.status()).state, 'missing')
+
+  const serve = handler({root, service: cfgSvc}, () => true)
+  const srv = http.createServer((req, res) => serve(req, res))
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => srv.close(resolve)))
+  const port = srv.address().port
+  const postRaw = (headers, body) => new Promise((resolve, reject) => {
+    const req = http.request({host: '127.0.0.1', port, path: base + 'v2-settings', method: 'POST', headers}, res => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { text += chunk })
+      res.on('end', () => resolve({status: res.statusCode, body: text}))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+  const badCt = await postRaw({'x-studio': '1', 'content-type': 'application/jsonx', 'connection': 'close'}, '{}')
+  assert.equal(badCt.status, 405)
+  const bigBody = ' '.repeat(100000)
+  const tooBig = await postRaw({'x-studio': '1', 'content-type': 'application/json', 'content-length': String(bigBody.length), 'connection': 'close'}, bigBody)
+  assert.equal(tooBig.status, 413)
+  const badJson = await postRaw({'x-studio': '1', 'content-type': 'application/json', 'connection': 'close'}, '{broken')
+  assert.equal(badJson.status, 400)
+  assert.deepEqual(JSON.parse(badJson.body), {error: '请求 JSON 无效'})
 })

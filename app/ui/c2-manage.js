@@ -563,15 +563,19 @@
         inbox = Array.isArray(reply?.items) ? reply.items : inbox
         inboxLoaded = true
         if (data) data.inboxCount = inbox.length
+        inboxUploading = false
         renderSummary()
+        renderInboxTab()
         showNotice(base.notice, '已放入收件箱：' + cleanText(reply?.item?.name || name, 120) + '，请核对后生成导入计划。', 'info')
         if (reply?.item?.supported) openImport(reply.item)
       } catch (error) {
         if (!ensureAlive()) return
         showNotice(base.notice, safeError(error), 'error')
       } finally {
-        inboxUploading = false
-        if (ensureAlive()) renderInboxTab()
+        if (inboxUploading) {
+          inboxUploading = false
+          if (ensureAlive()) renderInboxTab()
+        }
       }
     }
 
@@ -585,6 +589,7 @@
     }
 
     function renderInboxTab() {
+      if (tab !== 'inbox') return
       clear(currentTabHost)
       const fileInput = h('input', { type: 'file', accept: '.json,.md,.zip,.cwb.zip,.png', hidden: true, 'aria-label': '选择要导入的文件' })
       fileInput.onchange = () => {
@@ -979,8 +984,10 @@
       category.onchange = syncCategory
       syncCategory()
       const planButton = button('生成导入计划', () => void submit(), 'c2m-primary')
+      const dialogNotice = h('div', { className: 'c2m-notice', hidden: true, role: 'status' })
       const body = h('div', {},
         h('p', { className: 'c2m-meta', text: '源文件：' + cleanText(item.name, 240) + ' · ' + formatBytes(item.size) }),
+        dialogNotice,
         h('div', { className: 'c2m-form-grid' }, field('资源类型', category), field('目标名称', name), field('同名处理', conflict), targetField),
         h('p', { className: 'c2m-hint', text: '此处只生成结构化计划，不会立即复制、移动或覆盖文件。' }),
       )
@@ -988,6 +995,7 @@
       const dlg = modal(host, '生成导入计划', body, [planButton])
       activeDialog = dlg
       async function submit() {
+        dialogNotice.hidden = true
         const payload = {
           action: 'plan-import',
           sourceId: item.id,
@@ -996,7 +1004,7 @@
           onConflict: conflict.value,
         }
         if (category.value === 'base' || category.value === 'lora') {
-          if (target.value === '') { showNotice(base.notice, '请先选择目标模型目录。', 'error'); return }
+          if (target.value === '') { showNotice(dialogNotice, '请先选择目标模型目录。', 'error'); return }
           payload.targetIndex = Number(target.value)
         }
         planButton.disabled = true
@@ -1004,14 +1012,13 @@
           const result = await request('v2-admin', payload)
           if (!ensureAlive()) return
           dlg.close()
-          busy = false
           await refreshState(false)
           tab = 'plans'
           renderTab()
           showNotice(base.notice, result?.plan?.issues?.length ? cleanText(result.plan.issues[0].message, 300) : '导入计划已生成，请核对后确认执行。', result?.plan?.issues?.length ? 'warning' : 'info')
         } catch (error) {
           if (!ensureAlive()) return
-          showNotice(base.notice, safeError(error), 'error')
+          showNotice(dialogNotice, safeError(error), 'error')
         } finally { planButton.disabled = false }
       }
     }
