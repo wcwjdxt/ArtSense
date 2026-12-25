@@ -442,9 +442,17 @@
             h('p', { className: 'c2m-meta', text: '底模目录：' + ((roots.base || []).map(item => item.label).join('、') || '未配置') }),
             h('p', { className: 'c2m-meta', text: 'LoRA 目录：' + ((roots.lora || []).map(item => item.label).join('、') || '未配置') }),
             h('div', { className: 'c2m-card-actions' },
-              button('在设置里添加目录', () => win.B?.open?.('settings')),
+              button('在设置里添加目录', () => win.B?.open?.('settings', { focus: 'model-dirs' })),
             ),
             ...issues.map(issue => h('p', { className: 'c2m-warning', text: cleanText(issue.message || issue.code, 300) })),
+          ),
+          h('section', { className: 'c2m-panel' },
+            h('h3', { text: '如何导入资源' }),
+            h('p', { className: 'c2m-meta', text: '工作流（.json / .cwb.zip）和专用 Skill（.md / .zip）请前往「收件箱」点击「导入文件」，系统会自动识别类型并先生成导入计划，经你确认后写入对应目录。' }),
+            h('p', { className: 'c2m-meta', text: '体积较大的模型文件（.safetensors）建议直接放入上方已登记的 ComfyUI 模型目录后点击「更新档案」，也可在收件箱点击「打开文件夹」拖入后走导入计划。' }),
+            h('div', { className: 'c2m-card-actions' },
+              button('前往收件箱导入', () => { tab = 'inbox'; renderTab() }, 'c2m-primary'),
+            ),
           ),
           h('section', { className: 'c2m-panel' },
             h('h3', { text: '最近变化' }),
@@ -509,16 +517,82 @@
       renderInboxTab()
     }
 
+    async function uploadToInbox(file) {
+      if (!file) return
+      const name = String(file.name || '').trim()
+      if (!name) return
+      if (file.size > 2 * 1024 * 1024) {
+        showNotice(base.notice, '文件超过 2 MB 网页上传上限，请点击「打开文件夹」手动拖入收件箱，或直接放入模型目录后扫描。', 'warning')
+        return
+      }
+      try {
+        const lower = name.toLowerCase()
+        const isBinary = lower.endsWith('.zip') || lower.endsWith('.cwb.zip') || lower.endsWith('.safetensors')
+        let content = ''
+        let encoding = 'utf8'
+        if (isBinary) {
+          encoding = 'base64'
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          let raw = ''
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            raw += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+          }
+          content = win.btoa(raw)
+        } else {
+          content = await file.text()
+        }
+        const reply = await request('v2-admin', { action: 'upload-inbox', name, content, encoding })
+        if (!ensureAlive()) return
+        inbox = Array.isArray(reply?.items) ? reply.items : inbox
+        inboxLoaded = true
+        if (data) data.inboxCount = inbox.length
+        renderSummary()
+        renderInboxTab()
+        showNotice(base.notice, '已放入收件箱：' + cleanText(reply?.item?.name || name, 120) + '，请核对后生成导入计划。', 'info')
+        if (reply?.item?.supported) openImport(reply.item)
+      } catch (error) {
+        if (!ensureAlive()) return
+        showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
+    async function openInboxDir() {
+      try {
+        await request('v2-admin', { action: 'open-inbox' })
+      } catch (error) {
+        if (!ensureAlive()) return
+        showNotice(base.notice, safeError(error), 'error')
+      }
+    }
+
     function renderInboxTab() {
       clear(currentTabHost)
+      const fileInput = h('input', { type: 'file', accept: '.json,.md,.zip,.cwb.zip', hidden: true, 'aria-label': '选择要导入的文件' })
+      fileInput.onchange = () => {
+        const chosen = fileInput.files?.[0]
+        fileInput.value = ''
+        if (chosen) void uploadToInbox(chosen)
+      }
+      const importBtn = button('导入文件', () => fileInput.click(), 'c2m-primary')
+      const openDirBtn = button('打开文件夹', () => void openInboxDir())
       const refresh = button('刷新收件箱', () => void loadInbox())
-      currentTabHost.append(h('div', { className: 'c2m-toolbar' }, h('strong', { text: '收件箱导入' }), refresh))
+      currentTabHost.append(
+        h('div', { className: 'c2m-toolbar' }, h('strong', { text: '收件箱导入' }), h('div', { className: 'c2m-card-actions' }, importBtn, openDirBtn, refresh), fileInput),
+        h('section', { className: 'c2m-panel' },
+          h('h3', { text: '支持导入的文件与目标位置' }),
+          h('ul', { className: 'c2m-plain-list' },
+            h('li', { text: '工作流（.json / .cwb.zip）：确认后导入到受管工作流目录（workflows/）' }),
+            h('li', { text: '专用 Skill（.md / .zip，压缩包内需含 SKILL.md，仅限纯文本）：确认后导入到受管专用 Skill 目录' }),
+            h('li', { text: '模型（.safetensors）：确认后导入到你选择的底模或 LoRA 目录（大体积模型请点「打开文件夹」拖入，或直接放进 ComfyUI 模型目录后扫描）' }),
+          ),
+        ),
+      )
       if (!inboxLoaded) {
         currentTabHost.append(h('p', { className: 'c2m-empty', text: '正在读取收件箱…' }))
         return
       }
       if (!inbox.length) {
-        currentTabHost.append(h('p', { className: 'c2m-empty', text: '收件箱为空。将本地文件放入受管收件箱后刷新，可先生成导入计划再确认。' }))
+        currentTabHost.append(h('p', { className: 'c2m-empty', text: '收件箱为空。点击上方「导入文件」选择工作流或专用 Skill，或点「打开文件夹」拖入文件后刷新。' }))
         return
       }
       currentTabHost.append(h('div', { className: 'c2m-list' }, inbox.map(item =>

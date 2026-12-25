@@ -611,7 +611,7 @@
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--surface-2, #1b1d22) 88%, transparent);
+  background: color-mix(in srgb, var(--bg) 55%, var(--panel));
 }
 
 .ct-plan-label.is-local {

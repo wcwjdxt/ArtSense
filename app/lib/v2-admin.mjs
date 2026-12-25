@@ -1,3 +1,4 @@
+import {execFile} from 'node:child_process'
 import crypto from 'node:crypto'
 import {lookup as lookupHost} from 'node:dns/promises'
 import fs from 'node:fs'
@@ -3293,6 +3294,60 @@ function assertKeys(value, allowed, label = '请求') {
   }
 }
 
+const MAX_INBOX_UPLOAD_BYTES = 2 * 1024 * 1024
+
+function uploadInbox(ctx, data) {
+  const rawName = typeof data.name === 'string' ? data.name.trim() : ''
+  if (!rawName) reject('请先选择要导入的文件')
+  const safeName = sanitizeRelativeName(rawName, {allowSubdirectories: false})
+  const category = categoryFromName(safeName)
+  if (category === 'unsupported') {
+    reject('仅支持导入 .json / .cwb.zip（工作流）、.md / .zip（专用 Skill）或 .safetensors（模型）')
+  }
+  const encoding = data.encoding === 'base64' ? 'base64' : 'utf8'
+  if (typeof data.content !== 'string' || !data.content.length) reject('文件内容为空')
+  const buffer = encoding === 'base64'
+    ? Buffer.from(data.content, 'base64')
+    : Buffer.from(data.content, 'utf8')
+  if (!buffer.length) reject('文件内容为空')
+  if (buffer.length > MAX_INBOX_UPLOAD_BYTES) {
+    reject(category === 'model'
+      ? '模型文件超过网页上传上限（2 MB），请点击「打开文件夹」直接放入收件箱，或放入 ComfyUI 模型目录后重新扫描'
+      : '文件超过 2 MB 上限，请点击「打开文件夹」手动放入收件箱')
+  }
+  const paths = ensureAdminDirs(ctx.root)
+  const finalName = chooseAvailableFileName(paths.inbox, safeName)
+  const destination = path.join(paths.inbox, finalName)
+  const temp = path.join(paths.staging, `upload-${crypto.randomUUID()}`)
+  try {
+    fs.writeFileSync(temp, buffer, {flag: 'wx', mode: 0o600})
+    fs.renameSync(temp, destination)
+  } finally {
+    try { removeTreeSync(temp, {force: true}) } catch {}
+  }
+  const items = inboxItems(ctx.root)
+  const item = items.find(entry => entry.name === finalName) || null
+  appendAudit(ctx.root, {
+    action: 'upload-inbox',
+    target: finalName,
+    result: 'uploaded',
+    summary: `已放入收件箱（${category}，${buffer.length} 字节）`,
+  })
+  return {ok: true, item, items}
+}
+
+function openInboxFolder(ctx) {
+  const paths = ensureAdminDirs(ctx.root)
+  try {
+    const cmd = process.platform === 'win32' ? 'explorer.exe'
+      : process.platform === 'darwin' ? 'open' : 'xdg-open'
+    execFile(cmd, [paths.inbox]).unref()
+  } catch {
+    reject('无法打开收件箱文件夹，请手动检查数据目录')
+  }
+  return {ok: true}
+}
+
 async function dispatch(ctx, data) {
   if (!isRecord(data) || typeof data.action !== 'string') reject('资源管理员请求无效')
   switch (data.action) {
@@ -3308,6 +3363,12 @@ async function dispatch(ctx, data) {
     case 'inbox':
       assertKeys(data, ['action'])
       return {ok: true, items: inboxItems(ctx.root)}
+    case 'upload-inbox':
+      assertKeys(data, ['action', 'name', 'content', 'encoding'], '收件箱上传')
+      return uploadInbox(ctx, data)
+    case 'open-inbox':
+      assertKeys(data, ['action'], '打开收件箱')
+      return openInboxFolder(ctx)
     case 'plan-import':
       assertKeys(data, ['action', 'sourceId', 'category', 'targetIndex', 'name', 'onConflict'], '导入计划')
       return planImport(ctx, data)
