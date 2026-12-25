@@ -1,9 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
+import zlib from 'node:zlib'
 import {fileURLToPath} from 'node:url'
+import {createFeature as createAdminFeature} from '../lib/v2-admin.mjs'
+import {removeTreeSync} from '../lib/fs-remove.mjs'
+import {readEntry} from '../engine/workflow.js'
 import {loadUi, textOf, findAll} from './ui-harness.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -298,4 +303,85 @@ test('无隐私残留：界面与 README 不含本机绝对路径或密钥', () 
   for (const file of targets) {
     assert.doesNotMatch(readText(file), secret, `${path.basename(file)} 含疑似密钥`)
   }
+})
+
+function buildTestPng(textEntries = []) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n += 1) {
+    let c = n
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[n] = c >>> 0
+  }
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii')
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const body = Buffer.concat([t, data])
+    let c = 0xffffffff
+    for (let i = 0; i < body.length; i += 1) c = crcTable[(c ^ body[i]) & 0xff] ^ (c >>> 8)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0)
+    return Buffer.concat([len, body, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(1, 0)
+  ihdr.writeUInt32BE(1, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const idat = zlib.deflateSync(Buffer.from([0, 255, 255, 255]))
+  const textChunks = textEntries.map(([key, value]) => chunk('tEXt', Buffer.concat([Buffer.from(key, 'latin1'), Buffer.from([0]), Buffer.from(value, 'utf8')])))
+  return Buffer.concat([sig, chunk('IHDR', ihdr), ...textChunks, chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))])
+}
+
+test('收件箱支持 ComfyUI PNG 原图自动提取工作流并拒绝无工作流普通 PNG', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artsense-png-inbox-'))
+  t.after(() => removeTreeSync(root, {force: true}))
+  const workflowsDir = path.join(root, 'workflows')
+  fs.mkdirSync(workflowsDir, {recursive: true})
+  const admin = createAdminFeature({root, workflows: workflowsDir})
+
+  const sampleWorkflow = {
+    '1': {class_type: 'CheckpointLoaderSimple', inputs: {ckpt_name: 'demo.safetensors'}},
+    '2': {class_type: 'CLIPTextEncode', inputs: {text: 'a cat', clip: ['1', 1]}},
+    '3': {class_type: 'CLIPTextEncode', inputs: {text: '', clip: ['1', 1]}},
+    '4': {class_type: 'EmptyLatentImage', inputs: {width: 512, height: 512, batch_size: 1}},
+    '5': {class_type: 'KSampler', inputs: {model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], seed: 1, steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1}},
+    '6': {class_type: 'VAEDecode', inputs: {samples: ['5', 0], vae: ['1', 2]}},
+    '7': {class_type: 'SaveImage', inputs: {images: ['6', 0], filename_prefix: 'test'}},
+  }
+  const comfyPng = buildTestPng([['prompt', JSON.stringify(sampleWorkflow)]])
+  const plainPng = buildTestPng([])
+
+  await assert.rejects(
+    () => admin.handle({action: 'upload-inbox', name: 'plain.png', content: plainPng.toString('base64'), encoding: 'base64'}),
+    /不含 ComfyUI 工作流信息/,
+  )
+
+  const uploaded = await admin.handle({
+    action: 'upload-inbox',
+    name: 'comfy-demo.png',
+    content: comfyPng.toString('base64'),
+    encoding: 'base64',
+  })
+  assert.equal(uploaded.ok, true)
+  assert.equal(uploaded.item?.detected, 'workflow')
+  assert.equal(uploaded.item?.supported, true)
+
+  const planned = await admin.handle({
+    action: 'plan-import',
+    sourceId: uploaded.item.id,
+    category: 'workflow',
+    name: 'from-png-demo',
+    onConflict: 'reject',
+  })
+  assert.equal(planned.ok, true)
+  const applied = await admin.handle({action: 'apply-plan', planId: planned.plan.id, confirmed: true})
+  assert.equal(applied.ok, true)
+  const installed = readEntry(workflowsDir, 'from-png-demo')
+  assert.ok(installed && installed.workflow['5']?.class_type === 'KSampler')
+
+  // AI 决策参考栏不再回落到硬编码深黑色 #1b1d22
+  const controlsCss = readText(uiFile('c2-controls.css'))
+  assert.doesNotMatch(controlsCss, /--surface-2,\s*#1b1d22/)
 })

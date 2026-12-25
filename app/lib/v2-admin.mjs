@@ -18,6 +18,7 @@ import {
 } from '../engine/workflow.js'
 import {publicHttpsSource} from './author-library.mjs'
 import {removeTreeSync} from './fs-remove.mjs'
+import {readPngTextsFromBuffer} from './pngmeta.mjs'
 import {scanModels as scanModelFiles} from './p2-scan.mjs'
 
 const STORE_VERSION = 1
@@ -308,9 +309,33 @@ function fileExtension(name) {
 function categoryFromName(name) {
   const extension = fileExtension(name)
   if (extension === '.safetensors') return 'model'
-  if (extension === '.json' || extension === '.cwb.zip') return 'workflow'
+  if (extension === '.json' || extension === '.cwb.zip' || extension === '.png') return 'workflow'
   if (extension === '.zip' || extension === '.md') return 'skill'
   return 'unsupported'
+}
+
+function extractWorkflowFromPng(buffer) {
+  let texts
+  try {
+    texts = readPngTextsFromBuffer(buffer)
+  } catch {
+    reject('不是有效的 PNG 图片文件')
+  }
+  const rawPrompt = texts.get('prompt')
+  if (!rawPrompt) {
+    if (texts.get('workflow')) {
+      reject('这张 PNG 仅含画布布局（workflow），缺少可执行的 ComfyUI API 工作流（prompt），请在 ComfyUI 中导出 API 格式 JSON')
+    }
+    reject('这张 PNG 不含 ComfyUI 工作流信息，无法提取工作流')
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(rawPrompt)
+  } catch {
+    reject('PNG 内嵌的 ComfyUI 工作流数据损坏，无法解析')
+  }
+  if (detectFormat(parsed) !== 'api') reject('PNG 内嵌的工作流不是有效的 ComfyUI API 格式')
+  return parsed
 }
 
 function versionedFileName(name, attempt) {
@@ -1878,7 +1903,7 @@ function planImport(ctx, data) {
     }
   } else if (category === 'workflow') {
     const extension = fileExtension(source.baseName)
-    if (!['.json', '.cwb.zip'].includes(extension)) reject('工作流仅支持 API JSON 或 .cwb.zip 分享包')
+    if (!['.json', '.cwb.zip', '.png'].includes(extension)) reject('工作流仅支持 API JSON、.cwb.zip 分享包或带工作流信息的 ComfyUI PNG 原图')
     if (source.size <= 0 || source.size > MAX_WORKFLOW_BYTES) reject('工作流文件大小超过 16 MB 上限')
     const buffer = fs.readFileSync(source.absolute)
     let plannedHash = ''
@@ -1894,6 +1919,12 @@ function planImport(ctx, data) {
       plannedHash = hashWorkflow(raw)
       suggestedId = cleanWorkflowId(data.name === undefined || data.name === ''
         ? source.baseName.replace(/\.json$/i, '')
+        : data.name)
+    } else if (extension === '.png') {
+      const raw = extractWorkflowFromPng(buffer)
+      plannedHash = hashWorkflow(raw)
+      suggestedId = cleanWorkflowId(data.name === undefined || data.name === ''
+        ? source.baseName.replace(/\.png$/i, '')
         : data.name)
     } else {
       let parsed
@@ -1923,7 +1954,7 @@ function planImport(ctx, data) {
     const diskIssue = spaceIssue(fs.existsSync(workflowsDir) ? workflowsDir : ctx.root, source.size * 2, ctx)
     if (diskIssue) issues.push(diskIssue)
     preview.unshift(
-      `导入工作流${extension === '.cwb.zip' ? '分享包' : ' JSON'}：${source.baseName}`,
+      `导入工作流${extension === '.cwb.zip' ? '分享包' : extension === '.png' ? '（从 ComfyUI PNG 原图提取）' : ' JSON'}：${source.baseName}`,
       `目标工作流编号：${targetId}`,
       `校验 API 结构并锁定工作流指纹 ${plannedHash.slice(0, 12)}…`,
     )
@@ -2651,6 +2682,9 @@ function executeImport(ctx, plan) {
         }
         if (detectFormat(raw) !== 'api') reject('工作流必须是 API 格式')
         importWorkflowValue(stageDirectory, raw, operation.target.workflowId, {overwrite: false})
+      } else if (extension === '.png') {
+        const raw = extractWorkflowFromPng(sourceBuffer)
+        importWorkflowValue(stageDirectory, raw, operation.target.workflowId, {overwrite: false})
       } else {
         let parsed
         try {
@@ -3300,9 +3334,10 @@ function uploadInbox(ctx, data) {
   const rawName = typeof data.name === 'string' ? data.name.trim() : ''
   if (!rawName) reject('请先选择要导入的文件')
   const safeName = sanitizeRelativeName(rawName, {allowSubdirectories: false})
+  const extension = fileExtension(safeName)
   const category = categoryFromName(safeName)
   if (category === 'unsupported') {
-    reject('仅支持导入 .json / .cwb.zip（工作流）、.md / .zip（专用 Skill）或 .safetensors（模型）')
+    reject('仅支持导入 .json / .cwb.zip / ComfyUI .png（工作流）、.md / .zip（专用 Skill）或 .safetensors（模型）')
   }
   const encoding = data.encoding === 'base64' ? 'base64' : 'utf8'
   if (typeof data.content !== 'string' || !data.content.length) reject('文件内容为空')
@@ -3310,12 +3345,15 @@ function uploadInbox(ctx, data) {
     ? Buffer.from(data.content, 'base64')
     : Buffer.from(data.content, 'utf8')
   if (!buffer.length) reject('文件内容为空')
-  if (buffer.length > MAX_INBOX_UPLOAD_BYTES) {
+  const limit = extension === '.png' || extension === '.cwb.zip' ? MAX_WORKFLOW_BYTES : MAX_INBOX_UPLOAD_BYTES
+  if (buffer.length > limit) {
     reject(category === 'model'
       ? '模型文件超过网页上传上限（2 MB），请点击「打开文件夹」直接放入收件箱，或放入 ComfyUI 模型目录后重新扫描'
-      : '文件超过 2 MB 上限，请点击「打开文件夹」手动放入收件箱')
+      : `文件超过 ${Math.round(limit / (1024 * 1024))} MB 上限，请点击「打开文件夹」手动放入收件箱`)
   }
-  const paths = ensureAdminDirs(ctx.root)
+  if (extension === '.png') extractWorkflowFromPng(buffer)
+  const paths = adminPaths(ctx.root)
+  ensureAdminDirectories(paths)
   const finalName = chooseAvailableFileName(paths.inbox, safeName)
   const destination = path.join(paths.inbox, finalName)
   const temp = path.join(paths.staging, `upload-${crypto.randomUUID()}`)
@@ -3337,7 +3375,8 @@ function uploadInbox(ctx, data) {
 }
 
 function openInboxFolder(ctx) {
-  const paths = ensureAdminDirs(ctx.root)
+  const paths = adminPaths(ctx.root)
+  ensureAdminDirectories(paths)
   try {
     const cmd = process.platform === 'win32' ? 'explorer.exe'
       : process.platform === 'darwin' ? 'open' : 'xdg-open'

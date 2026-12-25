@@ -448,7 +448,7 @@
           ),
           h('section', { className: 'c2m-panel' },
             h('h3', { text: '如何导入资源' }),
-            h('p', { className: 'c2m-meta', text: '工作流（.json / .cwb.zip）和专用 Skill（.md / .zip）请前往「收件箱」点击「导入文件」，系统会自动识别类型并先生成导入计划，经你确认后写入对应目录。' }),
+            h('p', { className: 'c2m-meta', text: '工作流（.json / .cwb.zip / ComfyUI 原图 .png）和专用 Skill（.md / .zip）请前往「收件箱」点击「导入文件」或直接拖入，系统会自动识别类型（PNG 会自动提取内嵌 ComfyUI 工作流）并先生成导入计划，经你确认后写入对应目录。' }),
             h('p', { className: 'c2m-meta', text: '体积较大的模型文件（.safetensors）建议直接放入上方已登记的 ComfyUI 模型目录后点击「更新档案」，也可在收件箱点击「打开文件夹」拖入后走导入计划。' }),
             h('div', { className: 'c2m-card-actions' },
               button('前往收件箱导入', () => { tab = 'inbox'; renderTab() }, 'c2m-primary'),
@@ -521,13 +521,14 @@
       if (!file) return
       const name = String(file.name || '').trim()
       if (!name) return
-      if (file.size > 2 * 1024 * 1024) {
-        showNotice(base.notice, '文件超过 2 MB 网页上传上限，请点击「打开文件夹」手动拖入收件箱，或直接放入模型目录后扫描。', 'warning')
+      const lower = name.toLowerCase()
+      const maxBytes = (lower.endsWith('.png') || lower.endsWith('.cwb.zip')) ? 16 * 1024 * 1024 : 2 * 1024 * 1024
+      if (file.size > maxBytes) {
+        showNotice(base.notice, '文件超过网页上传上限（' + Math.round(maxBytes / (1024 * 1024)) + ' MB），请点击「打开文件夹」手动拖入收件箱，或直接放入模型目录后扫描。', 'warning')
         return
       }
       try {
-        const lower = name.toLowerCase()
-        const isBinary = lower.endsWith('.zip') || lower.endsWith('.cwb.zip') || lower.endsWith('.safetensors')
+        const isBinary = lower.endsWith('.png') || lower.endsWith('.zip') || lower.endsWith('.cwb.zip') || lower.endsWith('.safetensors')
         let content = ''
         let encoding = 'utf8'
         if (isBinary) {
@@ -567,7 +568,7 @@
 
     function renderInboxTab() {
       clear(currentTabHost)
-      const fileInput = h('input', { type: 'file', accept: '.json,.md,.zip,.cwb.zip', hidden: true, 'aria-label': '选择要导入的文件' })
+      const fileInput = h('input', { type: 'file', accept: '.json,.md,.zip,.cwb.zip,.png', hidden: true, 'aria-label': '选择要导入的文件' })
       fileInput.onchange = () => {
         const chosen = fileInput.files?.[0]
         fileInput.value = ''
@@ -576,16 +577,23 @@
       const importBtn = button('导入文件', () => fileInput.click(), 'c2m-primary')
       const openDirBtn = button('打开文件夹', () => void openInboxDir())
       const refresh = button('刷新收件箱', () => void loadInbox())
+      const guidePanel = h('section', { className: 'c2m-panel' },
+        h('h3', { text: '支持导入的文件与目标位置（支持直接拖放文件到此区域）' }),
+        h('ul', { className: 'c2m-plain-list' },
+          h('li', { text: '工作流（.json / .cwb.zip / ComfyUI 原图 .png）：拖入或上传 ComfyUI 生成的 PNG 原图会自动提取内嵌 API 工作流，确认后导入到受管工作流目录（workflows/）' }),
+          h('li', { text: '专用 Skill（.md / .zip，压缩包内需含 SKILL.md，仅限纯文本）：确认后导入到受管专用 Skill 目录' }),
+          h('li', { text: '模型（.safetensors）：确认后导入到你选择的底模或 LoRA 目录（大体积模型请点「打开文件夹」拖入，或直接放进 ComfyUI 模型目录后扫描）' }),
+        ),
+      )
+      guidePanel.ondragover = event => { event.preventDefault() }
+      guidePanel.ondrop = event => {
+        event.preventDefault()
+        const dropped = event.dataTransfer?.files?.[0]
+        if (dropped) void uploadToInbox(dropped)
+      }
       currentTabHost.append(
         h('div', { className: 'c2m-toolbar' }, h('strong', { text: '收件箱导入' }), h('div', { className: 'c2m-card-actions' }, importBtn, openDirBtn, refresh), fileInput),
-        h('section', { className: 'c2m-panel' },
-          h('h3', { text: '支持导入的文件与目标位置' }),
-          h('ul', { className: 'c2m-plain-list' },
-            h('li', { text: '工作流（.json / .cwb.zip）：确认后导入到受管工作流目录（workflows/）' }),
-            h('li', { text: '专用 Skill（.md / .zip，压缩包内需含 SKILL.md，仅限纯文本）：确认后导入到受管专用 Skill 目录' }),
-            h('li', { text: '模型（.safetensors）：确认后导入到你选择的底模或 LoRA 目录（大体积模型请点「打开文件夹」拖入，或直接放进 ComfyUI 模型目录后扫描）' }),
-          ),
-        ),
+        guidePanel,
       )
       if (!inboxLoaded) {
         currentTabHost.append(h('p', { className: 'c2m-empty', text: '正在读取收件箱…' }))
@@ -934,7 +942,7 @@
           ? [['workflow', '工作流']]
           : [['skill', '专用 Skill']]
       const category = select(categories, categories[0][0], { 'aria-label': '导入类型' })
-      const name = h('input', { className: 'c2m-input', type: 'text', value: item.detected === 'workflow' || item.detected === 'skill' ? String(item.baseName || item.name).replace(/\.(?:cwb\.zip|zip|json|md)$/i, '') : String(item.baseName || item.name), maxLength: 160 })
+      const name = h('input', { className: 'c2m-input', type: 'text', value: item.detected === 'workflow' || item.detected === 'skill' ? String(item.baseName || item.name).replace(/\.(?:cwb\.zip|zip|json|md|png)$/i, '') : String(item.baseName || item.name), maxLength: 160 })
       const conflict = select([['reject', '同名冲突时拒绝'], ['version', '同名时使用新版本名'], ['replace', '替换并先归档原件']], 'reject')
       const target = select([], '')
       const targetField = field('目标模型目录', target)

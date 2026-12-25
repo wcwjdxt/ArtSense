@@ -162,7 +162,7 @@ export function handler(s,allowed,service=localService){
    }
    if(req.method!=='POST'||req.headers['x-studio']!=='1'||!req.headers['content-type']?.startsWith('application/json'))return reply(405,{error:'请求不受支持'})
    let bytes=0,parts=[]
-   const bodyLimit=r==='v2-admin'?4*1024*1024:96000
+   const bodyLimit=r==='v2-admin'?24*1024*1024:96000
    for await(const c of req){bytes+=c.length;if(bytes>bodyLimit)throw Error('内容太长');parts.push(c)}
    const data=JSON.parse(Buffer.concat(parts).toString())
    // 规划与提交前先同步 ComfyUI 实际能加载的编码器与 VAE，用户无需再登记这两类目录。
