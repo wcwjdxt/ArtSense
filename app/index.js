@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import path from 'node:path'
-import {localService, ensureDataDir} from './service.js'
+import {createService, localService, ensureDataDir, resolveComfyUrl} from './service.js'
 import {listLoras} from './loras.js'
 import fs from 'node:fs'
 import {studio} from './studio.js'
@@ -42,7 +42,7 @@ function studioDataRoot(s){
  const explicit=typeof s?.root==='string'&&s.root.trim()?path.resolve(s.root):''
  return explicit||ensureDataDir()
 }
-export function handler(s,allowed,service=localService){
+export function handler(s,allowed,service=s?.service||(s?.root&&path.resolve(s.root)!==path.resolve(ensureDataDir())?createService({baseUrl:resolveComfyUrl(),dataRoot:s.root}):localService)){
  const folder=path.join(studioDataRoot(s),'references')
  const manifest=path.join(folder,'index.json')
  let referenceCache=null
@@ -160,11 +160,22 @@ export function handler(s,allowed,service=localService){
     }
     return reply(200,await s.registerMask(Buffer.concat(parts)))
    }
-   if(req.method!=='POST'||req.headers['x-studio']!=='1'||!req.headers['content-type']?.startsWith('application/json'))return reply(405,{error:'请求不受支持'})
+   if(req.method!=='POST'||req.headers['x-studio']!=='1'||!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']||''))return reply(405,{error:'请求不受支持'})
    let bytes=0,parts=[]
    const bodyLimit=r==='v2-admin'?24*1024*1024:96000
-   for await(const c of req){bytes+=c.length;if(bytes>bodyLimit)throw Error('内容太长');parts.push(c)}
-   const data=JSON.parse(Buffer.concat(parts).toString())
+   const declaredLength=Number(req.headers['content-length'])
+   if(Number.isFinite(declaredLength)&&declaredLength>bodyLimit)return reply(413,{error:'内容太长'})
+   for await(const c of req){
+    bytes+=c.length
+    if(bytes>bodyLimit)return reply(413,{error:'内容太长'})
+    parts.push(c)
+   }
+   let data
+   try{
+    data=JSON.parse(Buffer.concat(parts).toString())
+   }catch{
+    return reply(400,{error:'请求 JSON 无效'})
+   }
    // 规划与提交前先同步 ComfyUI 实际能加载的编码器与 VAE，用户无需再登记这两类目录。
    const synced=action=>s.withLoaderFiles?s.withLoaderFiles(action):action()
    if(r==='reveal-image')return reply(200,await s.revealImage(data))

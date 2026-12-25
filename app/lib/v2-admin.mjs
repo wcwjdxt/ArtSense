@@ -170,7 +170,7 @@ function adminPaths(root) {
 function ensureDirectory(directory) {
   fs.mkdirSync(directory, {recursive: true})
   const stat = fs.lstatSync(directory)
-  if (!stat.isDirectory()) reject('目标位置不是目录')
+  if (stat.isSymbolicLink() || !stat.isDirectory()) reject('目标位置不是有效目录')
 }
 
 function ensureAdminDirectories(paths) {
@@ -314,11 +314,47 @@ function categoryFromName(name) {
   return 'unsupported'
 }
 
+const MAX_WORKFLOW_NODES = 2000
+const MAX_WORKFLOW_DEPTH = 64
+
+function assertSafeWorkflowGraph(raw) {
+  if (!isRecord(raw)) reject('工作流必须是 ComfyUI API 格式')
+  const keys = Object.keys(raw)
+  if (keys.length === 0 || keys.length > MAX_WORKFLOW_NODES) {
+    reject(`工作流节点数量无效或超过上限（最多 ${MAX_WORKFLOW_NODES} 个节点）`)
+  }
+  const stack = [[raw, 0]]
+  let visited = 0
+  while (stack.length) {
+    const [node, depth] = stack.pop()
+    if (depth > MAX_WORKFLOW_DEPTH) reject(`工作流 JSON 嵌套层数超过上限（最多 ${MAX_WORKFLOW_DEPTH} 层）`)
+    visited += 1
+    if (visited > 200000) reject('工作流 JSON 结构过于复杂，超过安全上限')
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const item = node[i]
+        if (item && typeof item === 'object') stack.push([item, depth + 1])
+      }
+    } else if (node && typeof node === 'object') {
+      for (const value of Object.values(node)) {
+        if (value && typeof value === 'object') stack.push([value, depth + 1])
+      }
+    }
+  }
+}
+
 function extractWorkflowFromPng(buffer) {
   let texts
   try {
-    texts = readPngTextsFromBuffer(buffer)
-  } catch {
+    texts = readPngTextsFromBuffer(buffer, {
+      keywords: ['prompt', 'workflow'],
+      maxOutputLength: 8 * 1024 * 1024,
+      maxTotalBytes: 12 * 1024 * 1024,
+    })
+  } catch (error) {
+    const message = String(error?.message || '')
+    if (/超过安全上限/.test(message)) reject(message)
+    if (/压缩|CRC|截断|缺少/.test(message)) reject(`PNG 文件结构或元数据损坏：${message}`)
     reject('不是有效的 PNG 图片文件')
   }
   const rawPrompt = texts.get('prompt')
@@ -335,6 +371,7 @@ function extractWorkflowFromPng(buffer) {
     reject('PNG 内嵌的 ComfyUI 工作流数据损坏，无法解析')
   }
   if (detectFormat(parsed) !== 'api') reject('PNG 内嵌的工作流不是有效的 ComfyUI API 格式')
+  assertSafeWorkflowGraph(parsed)
   return parsed
 }
 
@@ -1916,6 +1953,7 @@ function planImport(ctx, data) {
         reject('工作流 JSON 无法解析')
       }
       if (detectFormat(raw) !== 'api') reject('工作流必须是 ComfyUI API 格式')
+      assertSafeWorkflowGraph(raw)
       plannedHash = hashWorkflow(raw)
       suggestedId = cleanWorkflowId(data.name === undefined || data.name === ''
         ? source.baseName.replace(/\.json$/i, '')
@@ -1958,6 +1996,10 @@ function planImport(ctx, data) {
       `目标工作流编号：${targetId}`,
       `校验 API 结构并锁定工作流指纹 ${plannedHash.slice(0, 12)}…`,
     )
+    if (extension === '.png') {
+      preview.push('导入成功后，收件箱中的 PNG 原图将被移除（工作流库仅保留提取出的 JSON，如需保留图片请先备份）')
+      confirmation.notes.push('导入成功后会移除收件箱里的 PNG 原图，仅保留提取出的工作流 JSON')
+    }
     if (existingHash && existingHash !== plannedHash && onConflict === 'replace') {
       preview.push('替换前会先归档原工作流及其 schema、meta 与附带 Skill')
       confirmation.notes.push('覆盖同名工作流前会先归档原模板，以便恢复')
@@ -3333,11 +3375,14 @@ const MAX_INBOX_UPLOAD_BYTES = 2 * 1024 * 1024
 function uploadInbox(ctx, data) {
   const rawName = typeof data.name === 'string' ? data.name.trim() : ''
   if (!rawName) reject('请先选择要导入的文件')
-  const safeName = sanitizeRelativeName(rawName, {allowSubdirectories: false})
+  const safeName = cleanFileName(sanitizeRelativeName(rawName, {allowSubdirectories: false}))
   const extension = fileExtension(safeName)
   const category = categoryFromName(safeName)
   if (category === 'unsupported') {
     reject('仅支持导入 .json / .cwb.zip / ComfyUI .png（工作流）、.md / .zip（专用 Skill）或 .safetensors（模型）')
+  }
+  if (data.encoding !== undefined && data.encoding !== 'utf8' && data.encoding !== 'base64') {
+    reject('不支持的上传编码格式')
   }
   const encoding = data.encoding === 'base64' ? 'base64' : 'utf8'
   if (typeof data.content !== 'string' || !data.content.length) reject('文件内容为空')
@@ -3351,7 +3396,22 @@ function uploadInbox(ctx, data) {
       ? '模型文件超过网页上传上限（2 MB），请点击「打开文件夹」直接放入收件箱，或放入 ComfyUI 模型目录后重新扫描'
       : `文件超过 ${Math.round(limit / (1024 * 1024))} MB 上限，请点击「打开文件夹」手动放入收件箱`)
   }
-  if (extension === '.png') extractWorkflowFromPng(buffer)
+  if (extension === '.png') {
+    extractWorkflowFromPng(buffer)
+  } else if (extension === '.json') {
+    let parsed
+    try {
+      parsed = JSON.parse(buffer.toString('utf8'))
+    } catch {
+      reject('工作流 JSON 无法解析，请确认文件内容完整')
+    }
+    const fmt = detectFormat(parsed)
+    if (fmt === 'ui') {
+      reject('这是 ComfyUI 界面工程文件（UI 格式），请在 ComfyUI 里使用「Export (API)」导出后再上传')
+    }
+    if (fmt !== 'api') reject('工作流 JSON 不是有效的 ComfyUI API 格式')
+    assertSafeWorkflowGraph(parsed)
+  }
   const paths = adminPaths(ctx.root)
   ensureAdminDirectories(paths)
   const finalName = chooseAvailableFileName(paths.inbox, safeName)
@@ -3374,16 +3434,48 @@ function uploadInbox(ctx, data) {
   return {ok: true, item, items}
 }
 
-function openInboxFolder(ctx) {
+async function openInboxFolder(ctx) {
   const paths = adminPaths(ctx.root)
   ensureAdminDirectories(paths)
-  try {
-    const cmd = process.platform === 'win32' ? 'explorer.exe'
-      : process.platform === 'darwin' ? 'open' : 'xdg-open'
-    execFile(cmd, [paths.inbox]).unref()
-  } catch {
-    reject('无法打开收件箱文件夹，请手动检查数据目录')
-  }
+  const cmd = process.platform === 'win32' ? 'explorer.exe'
+    : process.platform === 'darwin' ? 'open' : 'xdg-open'
+  await new Promise((resolve, rejectPromise) => {
+    let settled = false
+    const finish = fn => {
+      if (settled) return
+      settled = true
+      fn()
+    }
+    let child
+    try {
+      child = execFile(cmd, [paths.inbox])
+    } catch {
+      finish(() => rejectPromise(new AdminError('无法打开收件箱文件夹，请手动检查数据目录')))
+      return
+    }
+    child.once('error', () => {
+      finish(() => rejectPromise(new AdminError('无法打开收件箱文件夹，请手动检查数据目录')))
+    })
+    child.once('spawn', () => {
+      if (process.platform === 'win32') {
+        child.unref()
+        finish(() => resolve())
+        return
+      }
+      const timer = setTimeout(() => {
+        child.unref()
+        finish(() => resolve())
+      }, 350)
+      child.once('exit', code => {
+        clearTimeout(timer)
+        if (code && code !== 0) {
+          finish(() => rejectPromise(new AdminError('无法打开收件箱文件夹，请手动检查数据目录')))
+        } else {
+          finish(() => resolve())
+        }
+      })
+    })
+  })
   return {ok: true}
 }
 

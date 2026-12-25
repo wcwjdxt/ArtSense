@@ -9,7 +9,8 @@ function detectFormat(value) {
   for (const [, node] of entries) {
     if (node === null || typeof node !== "object") continue;
     const candidate = node;
-    if (typeof candidate.class_type === "string" && candidate.inputs !== null && typeof candidate.inputs === "object") {
+    if (typeof candidate.class_type === "string" && candidate.class_type.trim().length > 0
+      && candidate.inputs !== null && typeof candidate.inputs === "object" && !Array.isArray(candidate.inputs)) {
       nodeLike += 1;
     }
   }

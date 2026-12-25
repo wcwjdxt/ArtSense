@@ -4,7 +4,7 @@ import {dailyPlan} from './lib/v1-daily.mjs'
 import {displayModels,projectStudy} from './lib/p7-context.mjs'
 import {openMemory,projectName,fingerprint} from './lib/memory.mjs'
 import {findRequest,recoverJobs,reconcileJob} from './lib/recovery.mjs'
-import {localService,resolveComfyUrl,ensureDataDir,createOnboardingTools} from './service.js'
+import {createService,localService,resolveComfyUrl,ensureDataDir,createOnboardingTools} from './service.js'
 import {helpers} from './assist.js'
 import {sample} from './progress.js'
 import {describe,configure,checkLoras} from './loras.js'
@@ -496,7 +496,11 @@ export function studio({
  atlas=(process.env.ARTSENSE_ATLAS_DIR||'').trim(),
  bank=(process.env.ARTSENSE_PROMPT_BANK_DIR||'').trim(),
  client=new ComfyClient({baseUrl:resolveComfyUrl()}),
- service=client instanceof ComfyClient?localService:null,
+ service=client instanceof ComfyClient
+  ?((path.resolve(root)===path.resolve(ensureDataDir())&&resolveComfyUrl(client.baseUrl)===localService.baseUrl)
+   ?localService
+   :createService({baseUrl:client.baseUrl,dataRoot:root}))
+  :null,
  models,vision,visionOptions,researchOptions,discoveryOptions,iterationOptions,dshVision,
   modelKnowledge:knowledgeAdapter,sharedLearning:sharedLearningAdapter,combinationGuide:combinationGuideAdapter,
    gallery:galleryAdapter,galleryOptions,
@@ -3318,6 +3322,7 @@ export function studio({
    onGalleryDirsChanged:resetGalleryRuntime,
   })
   studioApi.onboarding=onboarding
+  studioApi.service=service
   // 复用 v2-settings 通道：设置页新增的自检/目录动作先在这里处理，其余仍交给原生设置路由。
   function onboardingKeys(data,allowed,label){
    if(Object.keys(data).some(key=>!allowed.includes(key)))throw Error(`${label}包含不支持的字段`)

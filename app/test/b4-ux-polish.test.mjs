@@ -7,7 +7,8 @@ import vm from 'node:vm'
 import zlib from 'node:zlib'
 import {fileURLToPath} from 'node:url'
 import {createFeature as createAdminFeature} from '../lib/v2-admin.mjs'
-import {createService, createOnboardingTools, inferComfyFromStats, readComfyConfig, writeComfyConfig} from '../service.js'
+import {createService, createOnboardingTools, inferComfyFromStats, isLoopbackComfyUrl, readComfyConfig, resolveComfyUrl, writeComfyConfig} from '../service.js'
+import {readPngTextsFromBuffer} from '../lib/pngmeta.mjs'
 import {removeTreeSync} from '../lib/fs-remove.mjs'
 import {readEntry} from '../engine/workflow.js'
 import {loadUi, textOf, findAll} from './ui-harness.mjs'
@@ -440,4 +441,132 @@ test('ComfyUI 自动识别记忆与网页启动配置生效，且原地引导文
   assert.match(manageSrc, /非预置架构模型/)
   const gallerySrc = readText(uiFile('c2-gallery.js'))
   assert.match(gallerySrc, /去添加作品目录/)
+  assert.match(gallerySrc, /function openPanel\(id, options\)/)
+})
+
+test('安全加固与边界校验：PNG 解压炸弹、文件名清洗、深嵌套、ComfyUI 推断与目录校验', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artsense-hardening-'))
+  t.after(() => removeTreeSync(root, {force: true}))
+
+  // 构造带自定义 chunk 的最小合法 PNG
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = buf => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length)
+    out.writeUInt32BE(data.length, 0)
+    out.write(type, 4, 4, 'ascii')
+    data.copy(out, 8)
+    out.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length)
+    return out
+  }
+  const makePng = extraChunks => {
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2
+    const idat = zlib.deflateSync(Buffer.from([0, 0, 0, 0]))
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      ...extraChunks,
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ])
+  }
+
+  // H1: zTXt 合法提取 + 解压炸弹拦截 + 无关 keyword 巨型压缩块跳过
+  const validPrompt = JSON.stringify({'1': {class_type: 'KSampler', inputs: {steps: 10}}})
+  const ztxtGood = chunk('zTXt', Buffer.concat([Buffer.from('prompt\0', 'latin1'), Buffer.from([0]), zlib.deflateSync(Buffer.from(validPrompt, 'utf8'))]))
+  const itxtGood = chunk('iTXt', Buffer.concat([Buffer.from('prompt\0', 'latin1'), Buffer.from([1, 0, 0, 0]), zlib.deflateSync(Buffer.from(validPrompt, 'utf8'))]))
+  assert.equal(readPngTextsFromBuffer(makePng([ztxtGood]), {keywords: ['prompt']}).get('prompt'), validPrompt)
+  assert.equal(readPngTextsFromBuffer(makePng([itxtGood]), {keywords: ['prompt']}).get('prompt'), validPrompt)
+
+  const bombPayload = zlib.deflateSync(Buffer.alloc(10 * 1024 * 1024, 0x41))
+  const bombPrompt = chunk('zTXt', Buffer.concat([Buffer.from('prompt\0', 'latin1'), Buffer.from([0]), bombPayload]))
+  assert.throws(
+    () => readPngTextsFromBuffer(makePng([bombPrompt]), {keywords: ['prompt'], maxOutputLength: 1024 * 1024}),
+    /超过安全上限/,
+  )
+  // 无关 keyword 的巨型压缩块在 keywords 过滤下直接跳过，不触发解压
+  const bombOther = chunk('zTXt', Buffer.concat([Buffer.from('other\0', 'latin1'), Buffer.from([0]), bombPayload]))
+  const skippedMap = readPngTextsFromBuffer(makePng([bombOther, ztxtGood]), {keywords: ['prompt'], maxOutputLength: 1024 * 1024})
+  assert.equal(skippedMap.get('prompt'), validPrompt)
+  assert.equal(skippedMap.has('other'), false)
+
+  // M6/M8/L2: 文件名保留字、非法字符、非法 encoding、UI JSON 预检、深嵌套防护、PNG 计划移除提示
+  const admin = createAdminFeature({root, workflows: path.join(root, 'workflows')})
+  await assert.rejects(() => admin.handle({action: 'upload-inbox', name: 'CON.json', content: validPrompt}), /保留名称/)
+  await assert.rejects(() => admin.handle({action: 'upload-inbox', name: 'bad|name.json', content: validPrompt}), /不安全字符/)
+  await assert.rejects(() => admin.handle({action: 'upload-inbox', name: 'ok.json', content: validPrompt, encoding: 'hex'}), /不支持的上传编码/)
+  await assert.rejects(
+    () => admin.handle({action: 'upload-inbox', name: 'ui.json', content: JSON.stringify({nodes: [], links: []})}),
+    /Export \(API\)/,
+  )
+  await assert.rejects(
+    () => admin.handle({action: 'upload-inbox', name: 'empty-ct.json', content: JSON.stringify({'1': {class_type: ' ', inputs: {}}})}),
+    /API 格式/,
+  )
+  await assert.rejects(
+    () => admin.handle({action: 'upload-inbox', name: 'arr-in.json', content: JSON.stringify({'1': {class_type: 'KSampler', inputs: []}})}),
+    /API 格式/,
+  )
+  let deep = {}
+  let cur = deep
+  for (let i = 0; i < 80; i++) { cur.next = {}; cur = cur.next }
+  await assert.rejects(
+    () => admin.handle({action: 'upload-inbox', name: 'deep.json', content: JSON.stringify({'1': {class_type: 'KSampler', inputs: deep}})}),
+    /嵌套层数超过上限/,
+  )
+  const uploadedPng = await admin.handle({
+    action: 'upload-inbox',
+    name: 'ztxt-flow.png',
+    content: makePng([ztxtGood]).toString('base64'),
+    encoding: 'base64',
+  })
+  const pngPlan = await admin.handle({
+    action: 'plan-import',
+    sourceId: uploadedPng.item.id,
+    category: 'workflow',
+    name: 'ztxt-flow',
+    onConflict: 'version',
+  })
+  assert.ok(pngPlan.plan.preview.some(line => line.includes('PNG 原图将被移除')))
+
+  // M3/M4/L4/L6: 非字符串配置拒绝、不存在目录拒绝、相对路径与 venv 推断、URL 清洗
+  assert.throws(() => writeComfyConfig(root, {root: ['a'], startCmd: ''}), /必须是字符串/)
+  assert.throws(() => writeComfyConfig(root, {root: '', startCmd: {a: 1}}), /必须是字符串/)
+  assert.throws(() => writeComfyConfig(root, {root: path.join(root, 'does-not-exist'), startCmd: '', source: 'manual'}), /不存在或不是文件夹/)
+  assert.deepEqual(readComfyConfig(''), {root: '', startCmd: '', source: '', detectedAt: ''})
+  assert.equal(resolveComfyUrl('http://127.0.0.1:8188/?foo=bar#hash'), 'http://127.0.0.1:8188')
+  assert.equal(isLoopbackComfyUrl('not-a-url'), false)
+
+  assert.equal(inferComfyFromStats({system: {argv: ['main.py']}})?.error, 'relative_main')
+  if (process.platform === 'win32') {
+    const venvDir = path.join(root, 'comfy-venv')
+    const venvMain = path.join(venvDir, 'main.py')
+    const venvPy = path.join(venvDir, 'venv', 'Scripts', 'python.exe')
+    fs.mkdirSync(path.dirname(venvPy), {recursive: true})
+    fs.writeFileSync(venvMain, '')
+    fs.writeFileSync(venvPy, '')
+    const venvInferred = inferComfyFromStats({system: {argv: [venvMain]}})
+    assert.ok(venvInferred?.startCmd?.includes('--disable-auto-launch'))
+    assert.equal(venvInferred?.startCmd?.includes('--windows-standalone-build'), false)
+
+    const embParent = path.join(root, 'portable')
+    const embMain = path.join(embParent, 'ComfyUI', 'main.py')
+    const embPy = path.join(embParent, 'python_embeded', 'python.exe')
+    fs.mkdirSync(path.dirname(embMain), {recursive: true})
+    fs.mkdirSync(path.dirname(embPy), {recursive: true})
+    fs.writeFileSync(embMain, '')
+    fs.writeFileSync(embPy, '')
+    const embInferred = inferComfyFromStats({system: {argv: [embMain]}})
+    assert.ok(embInferred?.startCmd?.includes('--windows-standalone-build'))
+  }
 })

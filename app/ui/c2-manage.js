@@ -525,8 +525,14 @@
       renderInboxTab()
     }
 
+    let inboxUploading = false
+
     async function uploadToInbox(file) {
       if (!file) return
+      if (inboxUploading) {
+        showNotice(base.notice, '正在上传上一个文件，请稍候完成后再导入。', 'warning')
+        return
+      }
       const name = String(file.name || '').trim()
       if (!name) return
       const lower = name.toLowerCase()
@@ -535,6 +541,8 @@
         showNotice(base.notice, '文件超过网页上传上限（' + Math.round(maxBytes / (1024 * 1024)) + ' MB），请点击「打开文件夹」手动拖入收件箱，或直接放入模型目录后扫描。', 'warning')
         return
       }
+      inboxUploading = true
+      renderInboxTab()
       try {
         const isBinary = lower.endsWith('.png') || lower.endsWith('.zip') || lower.endsWith('.cwb.zip') || lower.endsWith('.safetensors')
         let content = ''
@@ -556,12 +564,14 @@
         inboxLoaded = true
         if (data) data.inboxCount = inbox.length
         renderSummary()
-        renderInboxTab()
         showNotice(base.notice, '已放入收件箱：' + cleanText(reply?.item?.name || name, 120) + '，请核对后生成导入计划。', 'info')
         if (reply?.item?.supported) openImport(reply.item)
       } catch (error) {
         if (!ensureAlive()) return
         showNotice(base.notice, safeError(error), 'error')
+      } finally {
+        inboxUploading = false
+        if (ensureAlive()) renderInboxTab()
       }
     }
 
@@ -582,7 +592,8 @@
         fileInput.value = ''
         if (chosen) void uploadToInbox(chosen)
       }
-      const importBtn = button('导入文件', () => fileInput.click(), 'c2m-primary')
+      const importBtn = button(inboxUploading ? '正在上传…' : '导入文件', () => fileInput.click(), 'c2m-primary')
+      importBtn.disabled = inboxUploading
       const openDirBtn = button('打开文件夹', () => void openInboxDir())
       const refresh = button('刷新收件箱', () => void loadInbox())
       const guidePanel = h('section', { className: 'c2m-panel' },
@@ -973,6 +984,7 @@
         h('div', { className: 'c2m-form-grid' }, field('资源类型', category), field('目标名称', name), field('同名处理', conflict), targetField),
         h('p', { className: 'c2m-hint', text: '此处只生成结构化计划，不会立即复制、移动或覆盖文件。' }),
       )
+      activeDialog?.close?.()
       const dlg = modal(host, '生成导入计划', body, [planButton])
       activeDialog = dlg
       async function submit() {
@@ -2750,13 +2762,17 @@
     let comfyRootInput = null
     let comfyCmdInput = null
     let comfyStatusText = null
+    let comfyDirty = false
 
-    async function loadComfyConfig() {
+    async function loadComfyConfig({ force = false } = {}) {
       try {
         const reply = await request('v2-settings', { action: 'comfy-config-get' })
         if (state.closed) return
-        if (comfyRootInput) comfyRootInput.value = reply?.root || ''
-        if (comfyCmdInput) comfyCmdInput.value = reply?.startCmd || ''
+        if (force || !comfyDirty) {
+          if (comfyRootInput) comfyRootInput.value = reply?.root || ''
+          if (comfyCmdInput) comfyCmdInput.value = reply?.startCmd || ''
+          comfyDirty = false
+        }
         if (comfyStatusText) {
           if (reply?.envOverride) {
             comfyStatusText.textContent = '当前已通过环境变量（COMFYUI_ROOT / COMFYUI_START_CMD）接管启动配置，环境变量优先于此处设置。'
@@ -2774,6 +2790,7 @@
 
     function buildComfyPanel(panel) {
       clear(panel)
+      comfyDirty = false
       comfyStatusText = h('p', { className: 'c2m-hint', text: '正在读取 ComfyUI 启动配置…' })
       comfyRootInput = h('input', {
         className: 'c2m-input',
@@ -2787,17 +2804,24 @@
         placeholder: '自定义启动命令（选填，例如 D:\\ComfyUI\\run.bat）',
         'aria-label': 'ComfyUI 自定义启动命令',
       })
+      comfyRootInput.oninput = () => { comfyDirty = true }
+      comfyCmdInput.oninput = () => { comfyDirty = true }
       const saveBtn = button('保存启动配置', async () => {
         saveBtn.disabled = true
         try {
-          await request('v2-settings', {
+          const reply = await request('v2-settings', {
             action: 'comfy-config-save',
             root: comfyRootInput.value.trim(),
             startCmd: comfyCmdInput.value.trim(),
           })
           if (state.closed) return
-          showNotice(base.notice, 'ComfyUI 启动配置已保存，立即生效。', 'info')
-          await loadComfyConfig()
+          comfyDirty = false
+          showNotice(
+            base.notice,
+            reply?.warning ? cleanText(reply.warning, 240) : 'ComfyUI 启动配置已保存，立即生效。',
+            reply?.warning ? 'warning' : 'info',
+          )
+          await loadComfyConfig({ force: true })
           await runCheck()
         } catch (error) {
           if (!state.closed) showNotice(base.notice, safeError(error), 'error')
@@ -2810,8 +2834,9 @@
         try {
           await request('v2-settings', { action: 'comfy-config-detect' })
           if (state.closed) return
+          comfyDirty = false
           showNotice(base.notice, '已自动识别并记住当前 ComfyUI 启动路径，下次可直接唤醒。', 'info')
-          await loadComfyConfig()
+          await loadComfyConfig({ force: true })
           await runCheck()
         } catch (error) {
           if (!state.closed) showNotice(base.notice, safeError(error), 'warning')

@@ -58,42 +58,79 @@ function makeChunk(type, data) {
   return out;
 }
 
-function decodeTextChunk(type, data) {
+const MAX_TEXT_INFLATE_BYTES = 8 * 1024 * 1024;
+const MAX_TEXT_CHUNKS = 256;
+const MAX_TOTAL_TEXT_BYTES = 16 * 1024 * 1024;
+
+function inflateBounded(raw, maxOutputLength) {
+  try {
+    return zlib.inflateSync(raw, { maxOutputLength });
+  } catch (error) {
+    if (error?.code === 'ERR_BUFFER_TOO_LARGE' || /Cannot create a Buffer larger|maxOutputLength/i.test(String(error?.message || ''))) {
+      throw new Error('PNG 元数据解压超过安全上限');
+    }
+    throw new Error('PNG 压缩元数据损坏，无法解压');
+  }
+}
+
+function decodeTextChunk(type, data, { keywords = null, maxOutputLength = MAX_TEXT_INFLATE_BYTES } = {}) {
   const zero = data.indexOf(0);
   const keyword = (zero < 0 ? data : data.subarray(0, zero)).toString('latin1');
-  if (type === 'tEXt') return { keyword, text: (zero < 0 ? '' : data.subarray(zero + 1)).toString('utf8') };
+  if (keywords && !keywords.has(keyword)) return { keyword: '', text: '', skipped: true };
+  if (type === 'tEXt') {
+    const raw = zero < 0 ? Buffer.alloc(0) : data.subarray(zero + 1);
+    if (raw.length > maxOutputLength) throw new Error('PNG 元数据超过安全上限');
+    return { keyword, text: raw.toString('utf8'), bytes: raw.length };
+  }
   if (type === 'zTXt') {
-    if (zero < 0 || data[zero + 1] !== 0) return { keyword, text: '' };
-    return { keyword, text: zlib.inflateSync(data.subarray(zero + 2)).toString('utf8') };
+    if (zero < 0 || data[zero + 1] !== 0) return { keyword, text: '', bytes: 0 };
+    const inflated = inflateBounded(data.subarray(zero + 2), maxOutputLength);
+    return { keyword, text: inflated.toString('utf8'), bytes: inflated.length };
   }
   if (type === 'iTXt') {
-    if (zero < 0) return { keyword, text: '' };
+    if (zero < 0) return { keyword, text: '', bytes: 0 };
     let pos = zero + 1;
     const compressionFlag = data[pos++];
     const compressionMethod = data[pos++];
     let end = data.indexOf(0, pos);
-    if (end < 0) return { keyword, text: '' };
+    if (end < 0) return { keyword, text: '', bytes: 0 };
     pos = end + 1;
     end = data.indexOf(0, pos);
-    if (end < 0) return { keyword, text: '' };
+    if (end < 0) return { keyword, text: '', bytes: 0 };
     pos = end + 1;
     const raw = data.subarray(pos);
     if (compressionFlag === 1) {
       if (compressionMethod !== 0) throw new Error('不支持的 iTXt 压缩方法');
-      return { keyword, text: zlib.inflateSync(raw).toString('utf8') };
+      const inflated = inflateBounded(raw, maxOutputLength);
+      return { keyword, text: inflated.toString('utf8'), bytes: inflated.length };
     }
-    return { keyword, text: raw.toString('utf8') };
+    if (raw.length > maxOutputLength) throw new Error('PNG 元数据超过安全上限');
+    return { keyword, text: raw.toString('utf8'), bytes: raw.length };
   }
-  return { keyword, text: '' };
+  return { keyword, text: '', bytes: 0 };
 }
 
-export function readPngTextsFromBuffer(buf) {
+export function readPngTextsFromBuffer(buf, options = {}) {
   const chunks = parsePngChunks(buf);
   const texts = new Map();
+  const keywords = options?.keywords ? new Set(options.keywords) : null;
+  const maxOutputLength = Number.isInteger(options?.maxOutputLength) && options.maxOutputLength > 0
+    ? options.maxOutputLength
+    : MAX_TEXT_INFLATE_BYTES;
+  const maxTotalBytes = Number.isInteger(options?.maxTotalBytes) && options.maxTotalBytes > 0
+    ? options.maxTotalBytes
+    : MAX_TOTAL_TEXT_BYTES;
+  let textChunks = 0;
+  let totalBytes = 0;
   for (const chunk of chunks) {
     if (chunk.type === 'tEXt' || chunk.type === 'zTXt' || chunk.type === 'iTXt') {
-      const { keyword, text } = decodeTextChunk(chunk.type, chunk.data);
-      if (keyword) texts.set(keyword, text);
+      textChunks += 1;
+      if (textChunks > MAX_TEXT_CHUNKS) throw new Error('PNG 元数据块数量超过安全上限');
+      const decoded = decodeTextChunk(chunk.type, chunk.data, { keywords, maxOutputLength });
+      if (decoded.skipped) continue;
+      totalBytes += decoded.bytes || 0;
+      if (totalBytes > maxTotalBytes) throw new Error('PNG 元数据累计大小超过安全上限');
+      if (decoded.keyword) texts.set(decoded.keyword, decoded.text);
     }
   }
   return texts;

@@ -1310,10 +1310,10 @@
       updateStatus(text, false)
     }
 
-    function openPanel(id) {
+    function openPanel(id, options) {
       const bridge = apiBridge()
       if (typeof bridge.open === 'function') {
-        try { bridge.open(id); return true } catch {}
+        try { bridge.open(id, options); return true } catch {}
       }
       bridgeToast('该入口暂不可用')
       return false

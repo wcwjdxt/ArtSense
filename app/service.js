@@ -142,17 +142,23 @@ export function resolveComfyUrl(raw=process.env.COMFYUI_URL){
  if(!cleaned)return DEFAULT_COMFYUI_URL
  try{
   const parsed=new URL(cleaned)
-  if(parsed.protocol==='http:'||parsed.protocol==='https:')return cleaned
+  if(parsed.protocol==='http:'||parsed.protocol==='https:'){
+   return `${parsed.origin}${parsed.pathname.replace(/\/+$/,'')}`
+  }
  }catch{}
  return DEFAULT_COMFYUI_URL
 }
 
 export function isLoopbackComfyUrl(raw=resolveComfyUrl()){
  try{
-  const host=new URL(resolveComfyUrl(raw)).hostname.replace(/^\[|\]$/g,'').toLowerCase()
+  const urlStr=String(raw??'').trim()
+  if(!urlStr)return false
+  const parsed=new URL(urlStr)
+  if(parsed.protocol!=='http:'&&parsed.protocol!=='https:')return false
+  const host=parsed.hostname.replace(/^\[|\]$/g,'').toLowerCase()
   return host==='127.0.0.1'||host==='localhost'||host==='::1'
  }catch{
-  return true
+  return false
  }
 }
 
@@ -175,7 +181,7 @@ function comfyPaths(env=process.env){
  }
 }
 
-function buildOptions(baseUrl,env=process.env){
+function buildOptions(baseUrl,env=process.env,dataRoot=''){
  const paths=comfyPaths(env)
  const custom=parseStartCommand(env.COMFYUI_START_CMD)
  let startCommand=[]
@@ -193,7 +199,7 @@ function buildOptions(baseUrl,env=process.env){
   readyTimeoutMs:300000,cwd,startCommand,startCommandError,
   onOutput(stream,text){
    try{
-    const log=path.join(resolveDataDir(),'comfy-start.log')
+    const log=path.join(dataRoot||resolveDataDir(), 'comfy-start.log')
     if(fs.existsSync(log)&&fs.statSync(log).size>1048576)fs.truncateSync(log)
     fs.appendFileSync(log,text)
    }catch{} // Logging must never interrupt the worker.
@@ -206,9 +212,9 @@ function comfyConfigPath(dataRoot){
 }
 
 export function readComfyConfig(dataRoot){
- if(!dataRoot)return {root:'',startCmd:'',source:''}
+ if(!dataRoot)return {root:'',startCmd:'',source:'',detectedAt:''}
  const raw=readJsonSafe(comfyConfigPath(dataRoot))
- if(!raw||typeof raw!=='object'||Array.isArray(raw))return {root:'',startCmd:'',source:''}
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return {root:'',startCmd:'',source:'',detectedAt:''}
  return {
   root:typeof raw.root==='string'?raw.root.trim():'',
   startCmd:typeof raw.startCmd==='string'?raw.startCmd.trim():'',
@@ -219,15 +225,22 @@ export function readComfyConfig(dataRoot){
 
 const CONTROL_CHARS=/[\u0000-\u001f\u007f-\u009f]/
 
-export function writeComfyConfig(dataRoot,{root='',startCmd='',source='manual'}={}){
- const cleanRoot=String(root??'').trim()
- const cleanCmd=String(startCmd??'').trim()
+export function writeComfyConfig(dataRoot,{root='',startCmd='',source='manual',baseUrl=''}={}){
+ if(root!==undefined&&typeof root!=='string')throw Error('ComfyUI 根目录必须是字符串')
+ if(startCmd!==undefined&&typeof startCmd!=='string')throw Error('自定义启动命令必须是字符串')
+ const cleanRoot=(root??'').trim()
+ const cleanCmd=(startCmd??'').trim()
  if(CONTROL_CHARS.test(cleanRoot)||CONTROL_CHARS.test(cleanCmd))throw Error('ComfyUI 启动配置包含非法控制字符')
  if(cleanRoot&&!path.isAbsolute(cleanRoot))throw Error('ComfyUI 根目录必须是绝对路径')
+ if(cleanRoot&&source==='manual'){
+  let stat
+  try{stat=fs.statSync(cleanRoot)}catch{stat=null}
+  if(!stat||!stat.isDirectory())throw Error('填写的 ComfyUI 根目录不存在或不是文件夹，请核对路径')
+ }
  if(cleanCmd&&!parseStartCommand(cleanCmd))throw Error('自定义启动命令格式无效，请检查引号是否成对')
  if(cleanCmd){
   // 提前校验 Windows cmd.exe 参数安全性，保存时就给明确报错。
-  resolveStartCommand({COMFYUI_START_CMD:cleanCmd,COMFYUI_ROOT:cleanRoot})
+  resolveStartCommand({COMFYUI_START_CMD:cleanCmd,COMFYUI_ROOT:cleanRoot},baseUrl||resolveComfyUrl())
  }
  fs.mkdirSync(path.resolve(dataRoot),{recursive:true})
  const payload={
@@ -250,8 +263,11 @@ export function inferComfyFromStats(stats,{exists=fs.existsSync}={}){
  if(!Array.isArray(argv))return null
  const mainArg=argv.find(item=>typeof item==='string'&&/(?:^|[\\/])main\.py$/i.test(item.trim()))
  if(!mainArg)return null
- const mainPath=path.resolve(mainArg.trim())
- if(!path.isAbsolute(mainPath)||!exists(mainPath))return null
+ const trimmedMain=mainArg.trim()
+ // 相对路径（如 python main.py）不能按 ArtSense 进程 cwd 解析，标记为无法反推。
+ if(!path.isAbsolute(trimmedMain))return {error:'relative_main',rawMain:trimmedMain}
+ const mainPath=path.resolve(trimmedMain)
+ if(!exists(mainPath))return null
  const comfyDir=path.dirname(mainPath)
  const parentDir=path.dirname(comfyDir)
  const akiPython=path.join(parentDir,'python','python.exe')
@@ -273,8 +289,10 @@ export function inferComfyFromStats(stats,{exists=fs.existsSync}={}){
   ]
  const py=candidates.find(p=>exists(p))
  if(!py)return null
+ if(py.includes('"')||mainPath.includes('"'))return null
  const quote=v=>/\s/.test(v)?`"${v}"`:v
- const extra=process.platform==='win32'?' --windows-standalone-build --disable-auto-launch':' --disable-auto-launch'
+ const isEmbeded=process.platform==='win32'&&/[\\/]python_embeded[\\/]/i.test(py)
+ const extra=isEmbeded?' --windows-standalone-build --disable-auto-launch':' --disable-auto-launch'
  return {root:'',startCmd:`${quote(py)} -s ${quote(mainPath)}${extra}`,main:mainPath,python:py}
 }
 
@@ -295,27 +313,43 @@ export function createService({
  online,
  installed,
  env=process.env,
- dataRoot=(env===process.env?undefined:null),
+ dataRoot,
 }={}){
  const resolvedUrl=resolveComfyUrl(baseUrl)
  const local=isLoopbackComfyUrl(resolvedUrl)
- const resolvedDataRoot=dataRoot===null?'':(dataRoot?path.resolve(dataRoot):resolveDataDir())
- function effectiveEnv(){
+ function currentDataRoot(){
+  if(dataRoot===null||dataRoot==='')return ''
+  return dataRoot?path.resolve(dataRoot):resolveDataDir(env?.ARTSENSE_DATA_DIR)
+ }
+ function hasEnvOverride(){
   const hasEnvRoot=typeof env.COMFYUI_ROOT==='string'&&env.COMFYUI_ROOT.trim()!==''
   const hasEnvCmd=typeof env.COMFYUI_START_CMD==='string'&&env.COMFYUI_START_CMD.trim()!==''
-  if(hasEnvRoot||hasEnvCmd||!resolvedDataRoot)return env
-  const saved=readComfyConfig(resolvedDataRoot)
+  return hasEnvRoot||hasEnvCmd
+ }
+ function effectiveEnv(){
+  const dir=currentDataRoot()
+  if(hasEnvOverride()||!dir)return env
+  const saved=readComfyConfig(dir)
   if(!saved.root&&!saved.startCmd)return env
   return {...env,...(saved.root?{COMFYUI_ROOT:saved.root}:{}),...(saved.startCmd?{COMFYUI_START_CMD:saved.startCmd}:{})}
  }
  let currentSig=''
  let activeSupervisor=supervisor||null
+ let activeSupGen=0
+ let pending=null,failure='',autoDetected=false,autoDetectInFlight=false,lastAutoDetectAt=0
  function ensureSupervisor(){
   if(supervisor)return supervisor
   const eff=effectiveEnv()
-  const sig=`${eff.COMFYUI_ROOT??''}\0${eff.COMFYUI_START_CMD??''}`
-  if(!activeSupervisor||(sig!==currentSig&&!activeSupervisor.status().managed)){
-   activeSupervisor=new ComfySupervisor(buildOptions(resolvedUrl,eff))
+  const dir=currentDataRoot()
+  const sig=`${dir}\0${eff.COMFYUI_ROOT??''}\0${eff.COMFYUI_START_CMD??''}`
+  if(!activeSupervisor||sig!==currentSig){
+   if(activeSupervisor){
+    try{activeSupervisor.stop?.()}catch{}
+    activeSupGen+=1
+    pending=null
+    failure=''
+   }
+   activeSupervisor=new ComfySupervisor(buildOptions(resolvedUrl,eff,dir))
    currentSig=sig
   }
   return activeSupervisor
@@ -324,7 +358,6 @@ export function createService({
  const checkOnline=online||(()=>probe(resolvedUrl,1800))
  const logHint='数据目录里的 comfy-start.log'
  const missingMessage='还没有找到本机 ComfyUI。可以先手动启动一次 ComfyUI（连上后会自动记住启动路径，下次可直接唤醒），或在「设置 → ComfyUI 启动配置」里填写路径/启动命令（也支持环境变量 COMFYUI_ROOT / COMFYUI_START_CMD）。'
- let pending=null,failure='',autoDetected=false
  function argErrorMessage(){
   const detail=ensureSupervisor()?.options?.startCommandError
   return typeof detail==='string'&&detail
@@ -339,17 +372,24 @@ export function createService({
   return customStart!==null||(typeof installed==='function'?installed():bundled())
  }
  function maybeRememberRunning(){
-  if(autoDetected||!local||!resolvedDataRoot)return
-  if((env.COMFYUI_ROOT&&String(env.COMFYUI_ROOT).trim())||(env.COMFYUI_START_CMD&&String(env.COMFYUI_START_CMD).trim()))return
-  const saved=readComfyConfig(resolvedDataRoot)
+  const dir=currentDataRoot()
+  if(autoDetected||autoDetectInFlight||!local||!dir)return
+  if(hasEnvOverride())return
+  const saved=readComfyConfig(dir)
   if(saved.root||saved.startCmd){autoDetected=true;return}
-  autoDetected=true
+  const now=Date.now()
+  if(now-lastAutoDetectAt<30000)return
+  lastAutoDetectAt=now
+  autoDetectInFlight=true
   detectRunningComfy(resolvedUrl).then(found=>{
-   if(!found)return
-   const latest=readComfyConfig(resolvedDataRoot)
-   if(latest.root||latest.startCmd)return
-   writeComfyConfig(resolvedDataRoot,{root:found.root,startCmd:found.startCmd,source:'auto'})
-  }).catch(()=>{})
+   if(!found||found.error)return
+   const latestDir=currentDataRoot()
+   if(!latestDir||latestDir!==dir)return
+   const latest=readComfyConfig(latestDir)
+   if(latest.root||latest.startCmd){autoDetected=true;return}
+   writeComfyConfig(latestDir,{root:found.root,startCmd:found.startCmd,source:'auto',baseUrl:resolvedUrl})
+   autoDetected=true
+  }).catch(()=>{}).finally(()=>{autoDetectInFlight=false})
  }
  async function status(){
   const sup=ensureSupervisor()
@@ -362,7 +402,7 @@ export function createService({
   if(pending)return {online:false,state:'starting',canStart:false,baseUrl:resolvedUrl}
   if(sup.status().managed)return {online:false,state:'waiting',canStart:false,baseUrl:resolvedUrl,message:`已有进程尚未就绪，请检查${logHint}，勿重复启动`}
   const argError=argErrorMessage()
-  if(argError)return {online:false,state:'failed',canStart:false,baseUrl:resolvedUrl,message:argError,hint:'把该值改成不含 "%变量%"、也不含成对双引号内空白的形式，或直接给出 argv 数组'}
+  if(argError)return {online:false,state:'failed',canStart:false,baseUrl:resolvedUrl,message:argError,hint:'请修改启动命令，移除 "%变量%" 或成对双引号内的空白/特殊字符后重试'}
   if(!canInstallNow())return {online:false,state:'missing',canStart:false,baseUrl:resolvedUrl,message:missingMessage,hint:'可在设置页填写 ComfyUI 根目录/启动命令，先手动启动一次自动记住，或设置 COMFYUI_START_CMD="<程序路径> <参数>"'}
   return {online:false,state:failure?'failed':'stopped',canStart:true,baseUrl:resolvedUrl,message:failure}
  }
@@ -370,14 +410,18 @@ export function createService({
   if(pending)return pending
   failure=''
   const sup=ensureSupervisor()
-  pending=(async()=>{
+  const gen=activeSupGen
+  const task=(async()=>{
    try{
     if(await sup.ensureReady())return true
-    failure=sup.status().detail||`ComfyUI 启动失败，请核对 ${resolvedUrl} 和${logHint}`
-   }catch{failure=`ComfyUI 启动异常，请检查${logHint}`}
+    if(gen===activeSupGen)failure=sup.status().detail||`ComfyUI 启动失败，请核对 ${resolvedUrl} 和${logHint}`
+   }catch{
+    if(gen===activeSupGen)failure=`ComfyUI 启动异常，请检查${logHint}`
+   }
    return false
-  })().finally(()=>{pending=null})
-  return pending
+  })().finally(()=>{if(gen===activeSupGen&&pending===task)pending=null})
+  pending=task
+  return task
  }
  async function start(){
   const s=await status()
@@ -393,7 +437,7 @@ export function createService({
   }else if(s.state==='starting'&&await checkOnline())return
   throw Error(failure||s.message||'ComfyUI 未就绪')
  }
- return {status,start,ready,baseUrl:resolvedUrl}
+ return {status,start,ready,baseUrl:resolvedUrl,get dataRoot(){return currentDataRoot()},hasEnvOverride}
 }
 export const localService=createService({baseUrl:resolveComfyUrl()})
 
@@ -781,8 +825,9 @@ export function createOnboardingTools({
 
  function comfyConfigGet(){
   const saved=readComfyConfig(dataRoot)
-  const envRoot=String(process.env.COMFYUI_ROOT??'').trim()
-  const envCmd=String(process.env.COMFYUI_START_CMD??'').trim()
+  const envOverride=typeof service?.hasEnvOverride==='function'
+   ?service.hasEnvOverride()
+   :Boolean(String(process.env.COMFYUI_ROOT??'').trim()||String(process.env.COMFYUI_START_CMD??'').trim())
   const url=currentComfyUrl()
   return {
    ok:true,
@@ -792,21 +837,32 @@ export function createOnboardingTools({
    startCmd:saved.startCmd,
    source:saved.source,
    detectedAt:saved.detectedAt||'',
-   envOverride:Boolean(envRoot||envCmd),
+   envOverride,
   }
  }
 
  function comfyConfigSave({root:nextRoot='',startCmd:nextCmd=''}={}){
-  const saved=writeComfyConfig(dataRoot,{root:nextRoot,startCmd:nextCmd,source:'manual'})
-  return {ok:true,...comfyConfigGet(),root:saved.root,startCmd:saved.startCmd,source:saved.source}
+  const url=currentComfyUrl()
+  const saved=writeComfyConfig(dataRoot,{root:nextRoot,startCmd:nextCmd,source:'manual',baseUrl:url})
+  let warning=''
+  if(saved.root&&!saved.startCmd){
+   const paths=comfyPaths({COMFYUI_ROOT:saved.root})
+   if(!fs.existsSync(paths.python)||!fs.existsSync(paths.main)){
+    warning='目录已保存，但该目录下未检测到秋叶整合包结构（python/python.exe 与 ComfyUI/main.py）；如为便携包或虚拟环境，请改填自定义启动命令'
+   }
+  }
+  return {ok:true,...comfyConfigGet(),root:saved.root,startCmd:saved.startCmd,source:saved.source,...(warning?{warning}:{})}
  }
 
  async function comfyConfigDetect(){
   const url=currentComfyUrl()
   if(!isLoopbackComfyUrl(url))throw Error('当前连接的是远程 ComfyUI，无需配置本机启动命令')
   const found=await detectRunningComfy(url)
+  if(found?.error==='relative_main'){
+   throw Error('检测到本机 ComfyUI 正在运行，但其启动参数使用了相对路径（如 python main.py），无法自动反推绝对目录；请手动填写根目录或完整启动命令')
+  }
   if(!found)throw Error('未检测到运行中的本机 ComfyUI，请先手动启动一次 ComfyUI 再点自动识别')
-  const saved=writeComfyConfig(dataRoot,{root:found.root,startCmd:found.startCmd,source:'auto'})
+  const saved=writeComfyConfig(dataRoot,{root:found.root,startCmd:found.startCmd,source:'auto',baseUrl:url})
   return {ok:true,detected:true,...comfyConfigGet(),root:saved.root,startCmd:saved.startCmd,source:saved.source}
  }
 
