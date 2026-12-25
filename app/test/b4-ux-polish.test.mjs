@@ -7,7 +7,7 @@ import vm from 'node:vm'
 import zlib from 'node:zlib'
 import {fileURLToPath} from 'node:url'
 import {createFeature as createAdminFeature} from '../lib/v2-admin.mjs'
-import {createService, inferComfyFromStats, readComfyConfig, writeComfyConfig} from '../service.js'
+import {createService, createOnboardingTools, inferComfyFromStats, readComfyConfig, writeComfyConfig} from '../service.js'
 import {removeTreeSync} from '../lib/fs-remove.mjs'
 import {readEntry} from '../engine/workflow.js'
 import {loadUi, textOf, findAll} from './ui-harness.mjs'
@@ -418,7 +418,6 @@ test('ComfyUI 自动识别记忆与网页启动配置生效，且原地引导文
   assert.equal(st.state, 'stopped')
 
   // 通过 createOnboardingTools 完整调用 comfyConfigGet / comfyConfigSave / comfyConfigDetect
-  const {createOnboardingTools} = await import(pathToFileURL(path.join(APP_DIR, 'service.js')).href)
   const onboarding = createOnboardingTools({
     root,
     service: svc,
