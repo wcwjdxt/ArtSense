@@ -417,6 +417,23 @@ test('ComfyUI 自动识别记忆与网页启动配置生效，且原地引导文
   assert.equal(st.canStart, true)
   assert.equal(st.state, 'stopped')
 
+  // 通过 createOnboardingTools 完整调用 comfyConfigGet / comfyConfigSave / comfyConfigDetect
+  const {createOnboardingTools} = await import(pathToFileURL(path.join(APP_DIR, 'service.js')).href)
+  const onboarding = createOnboardingTools({
+    root,
+    service: svc,
+    comfyUrl: 'http://127.0.0.1:1',
+  })
+  const cfg = onboarding.comfyConfigGet()
+  assert.equal(cfg.ok, true)
+  assert.equal(cfg.baseUrl, 'http://127.0.0.1:1')
+  assert.equal(cfg.local, true)
+  assert.equal(cfg.root, fakeAki)
+  const savedCfg = onboarding.comfyConfigSave({root: fakeAki, startCmd: ''})
+  assert.equal(savedCfg.ok, true)
+  assert.equal(savedCfg.source, 'manual')
+  await assert.rejects(() => onboarding.comfyConfigDetect(), /未检测到运行中的本机 ComfyUI/)
+
   // 原地引导提示已接线到设置/资源库/作品库
   const manageSrc = readText(uiFile('c2-manage.js'))
   assert.match(manageSrc, /ComfyUI 启动配置/)

@@ -773,14 +773,21 @@ export function createOnboardingTools({
   }
  }
 
+ function currentComfyUrl(){
+  let url=''
+  try{url=typeof comfyUrl==='function'?comfyUrl():(comfyUrl||'')}catch{url=''}
+  return resolveComfyUrl(url||service?.baseUrl)
+ }
+
  function comfyConfigGet(){
   const saved=readComfyConfig(dataRoot)
   const envRoot=String(process.env.COMFYUI_ROOT??'').trim()
   const envCmd=String(process.env.COMFYUI_START_CMD??'').trim()
+  const url=currentComfyUrl()
   return {
    ok:true,
-   baseUrl:resolvedComfyUrl(),
-   local:isLoopbackComfyUrl(resolvedComfyUrl()),
+   baseUrl:url,
+   local:isLoopbackComfyUrl(url),
    root:saved.root,
    startCmd:saved.startCmd,
    source:saved.source,
@@ -795,7 +802,7 @@ export function createOnboardingTools({
  }
 
  async function comfyConfigDetect(){
-  const url=resolvedComfyUrl()
+  const url=currentComfyUrl()
   if(!isLoopbackComfyUrl(url))throw Error('当前连接的是远程 ComfyUI，无需配置本机启动命令')
   const found=await detectRunningComfy(url)
   if(!found)throw Error('未检测到运行中的本机 ComfyUI，请先手动启动一次 ComfyUI 再点自动识别')
