@@ -1879,15 +1879,16 @@
       return article
     }
 
-    function emptyState(iconName, heading, copy, actionText, actionHandler) {
+    function emptyState(iconName, heading, copy, actionText, actionHandler, secondaryText, secondaryHandler) {
       const wrap = node('div', 'c2g-empty')
       const inner = node('div', 'c2g-empty-inner')
       const mark = node('span', 'c2g-empty-icon')
       mark.append(icon(iconName))
       inner.append(mark, node('h3', '', heading), node('p', '', copy))
-      if (actionText && typeof actionHandler === 'function') {
+      if ((actionText && typeof actionHandler === 'function') || (secondaryText && typeof secondaryHandler === 'function')) {
         const actions = node('div', 'c2g-empty-actions')
-        actions.append(button(actionText, 'c2g-btn c2g-btn--primary', actionHandler))
+        if (actionText && typeof actionHandler === 'function') actions.append(button(actionText, 'c2g-btn c2g-btn--primary', actionHandler))
+        if (secondaryText && typeof secondaryHandler === 'function') actions.append(button(secondaryText, 'c2g-btn', secondaryHandler))
         inner.append(actions)
       }
       wrap.append(inner)
@@ -1928,7 +1929,15 @@
           void load()
         })
       }
-      return emptyState('images', '当前分类还没有作品', '可刷新收录本机作品，或返回创作区生成第一张作品。', '刷新收录', () => void refreshGallery())
+      return emptyState(
+        'images',
+        '当前分类还没有作品',
+        '可刷新收录本机作品，或返回创作区生成第一张图；想浏览以前在 ComfyUI 画的旧图，请到「设置 → 资源目录」添加 ComfyUI 的 output 目录后扫描。',
+        '刷新收录',
+        () => void refreshGallery(),
+        '去添加作品目录',
+        () => openPanel('settings', { focus: 'model-dirs' }),
+      )
     }
 
     function detailRow(list, label, value, field) {

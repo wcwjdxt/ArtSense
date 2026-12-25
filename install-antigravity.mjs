@@ -52,4 +52,5 @@ fs.writeFileSync(
 )
 
 console.log('✅ 安装完成！插件路径：', TARGET_DIR)
-console.log('👉 请重启或刷新 Antigravity，在插件页启用「知画 · ArtSense」，或直接对 AI 说「用知画打开画台」。')
+console.log('👉 请重启或刷新 Antigravity，在插件页启用「知画 · ArtSense」。')
+console.log('💡 提示：Antigravity 插件以 MCP 形式运行，不会出现在侧边栏；直接对 AI 说「打开知画画台」即可自动在浏览器打开完整界面。')

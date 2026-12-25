@@ -3355,6 +3355,18 @@ export function studio({
      onboardingKeys(data,['action'],'模型扫描请求')
      return scanModels()
     }
+    if(data.action==='comfy-config-get'){
+     onboardingKeys(data,['action'],'ComfyUI 配置读取')
+     return onboarding.comfyConfigGet()
+    }
+    if(data.action==='comfy-config-save'){
+     onboardingKeys(data,['action','root','startCmd'],'ComfyUI 配置保存')
+     return onboarding.comfyConfigSave({root:data.root,startCmd:data.startCmd})
+    }
+    if(data.action==='comfy-config-detect'){
+     onboardingKeys(data,['action'],'ComfyUI 自动识别')
+     return onboarding.comfyConfigDetect()
+    }
    }
    return runFeature(key,data)
   }

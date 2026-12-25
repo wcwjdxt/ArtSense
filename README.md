@@ -80,7 +80,11 @@ cd ArtSense
 node install-antigravity.mjs
 ```
 
-安装完成后重启或刷新 Antigravity，在插件页启用 **知画 · ArtSense**，即可直接对 AI 说：
+安装完成后重启或刷新 Antigravity，在插件页启用 **知画 · ArtSense**。
+
+> **如何打开画台界面**：Antigravity / Claude Code / Codex / Cursor 等标准 MCP Agent 插件**不会在侧边栏出现自定义图标**，直接对 AI 说「**打开知画画台**」即可自动拉起服务并在浏览器打开完整界面（也可以直接访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`）。
+
+你可以直接对 AI 说：
 - 「打开知画画台」
 - 「用知画帮我画一组雨夜赛博街拍，2:3 比例，先规划方案」
 - 「看看我的作品库有哪些项目」
@@ -161,6 +165,25 @@ node install-antigravity.mjs
 - **100% 本地优先**：你的提示词、作品图、模型列表和数据库全部保存在本地数据目录（默认 `app/local-data/`，可用 `ARTSENSE_DATA_DIR` 指定），不会上传到任何第三方服务器。
 - **云端接口仅在自选时联网**：配置云端 AI 接口后，提示词与参考图仅发送给你自行选择的模型服务商，用于扩写、视觉识别等能力；不配置时全部核心生图能力都在本机完成。
 - **密钥本地隔离**：独立 API 密钥保存在本地受限文件 `local-data/studio-openai-api.json` 中，前端不回传明文，且已被 `.gitignore` 严格排除。
+
+---
+
+## 常见问题（FAQ）
+
+- **在 Antigravity / Cursor / Claude Code 等 Agent 里找不到侧边栏图标？**
+  标准 MCP 插件只向 Agent 提供工具，不会在侧边栏生成图标。直接对 AI 说「**打开知画画台**」会自动在浏览器打开可视化界面；也可以直接收藏 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`。
+- **一定要配置 `COMFYUI_START_CMD` 才能用吗？**
+  不需要。最简单的方式是先手动启动一次 ComfyUI，知画连上后会自动记住本机 ComfyUI 的启动路径，下次就能直接唤醒；也可以在网页 **「设置 → ComfyUI 启动配置」** 里填写根目录或启动命令（无需手动改系统环境变量）。
+- **我本机装的是 SDXL / Flux 等其他架构，不是 Krea 2 / MOSS / Qwen / FIBO2？**
+  直接把任意一张自己跑过的 **ComfyUI 原图 `.png`** 拖进 **「资源库 → 收件箱」**（或点击「导入文件」），知画会自动提取图内嵌的 API 工作流，确认后即可作为模板使用。
+- **首次扫描大体积模型目录时，进度一直在算校验值？**
+  首次扫描会先秒出列表，后台计算大文件 SHA-256 校验值可能需要 1–5 分钟，期间请勿关闭服务；完成后之后重扫都是秒级增量。
+- **作品库里看不到以前在 ComfyUI 画的旧图？**
+  到 **「设置 → 资源目录」** 把 ComfyUI 的 `output` 文件夹添加进「作品目录」再扫描，旧图及 PNG 里的原始参数都会自动收录进来。
+- **独立网页和 Antigravity 插件里看到的模型/作品不一样？**
+  设置同一个 `ARTSENSE_DATA_DIR` 环境变量即可让独立网页、DSH 与所有 MCP 客户端完全共用同一份数据目录。
+- **启动时报 `node:sqlite` 错误或出现 `ExperimentalWarning`？**
+  请先运行 `node -v` 确认版本 ≥ `22.5`。Node 22.x 打印 `ExperimentalWarning: SQLite is an experimental feature` 属正常提示，不影响运行。
 
 ---
 

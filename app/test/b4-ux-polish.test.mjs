@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import zlib from 'node:zlib'
 import {fileURLToPath} from 'node:url'
 import {createFeature as createAdminFeature} from '../lib/v2-admin.mjs'
+import {createService, inferComfyFromStats, readComfyConfig, writeComfyConfig} from '../service.js'
 import {removeTreeSync} from '../lib/fs-remove.mjs'
 import {readEntry} from '../engine/workflow.js'
 import {loadUi, textOf, findAll} from './ui-harness.mjs'
@@ -384,4 +385,43 @@ test('收件箱支持 ComfyUI PNG 原图自动提取工作流并拒绝无工作�
   // AI 决策参考栏不再回落到硬编码深黑色 #1b1d22
   const controlsCss = readText(uiFile('c2-controls.css'))
   assert.doesNotMatch(controlsCss, /--surface-2,\s*#1b1d22/)
+})
+
+test('ComfyUI 自动识别记忆与网页启动配置生效，且原地引导文案已接线', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'artsense-comfy-cfg-'))
+  t.after(() => removeTreeSync(root, {force: true}))
+
+  // 模拟秋叶整合包结构：root/python/python.exe + root/ComfyUI/main.py
+  const fakeAki = path.join(root, 'aki')
+  const py = path.join(fakeAki, 'python', 'python.exe')
+  const main = path.join(fakeAki, 'ComfyUI', 'main.py')
+  fs.mkdirSync(path.dirname(py), {recursive: true})
+  fs.mkdirSync(path.dirname(main), {recursive: true})
+  fs.writeFileSync(py, '')
+  fs.writeFileSync(main, '')
+
+  const inferred = inferComfyFromStats({system: {argv: [main, '--port', '8188']}})
+  assert.equal(inferred?.root, fakeAki)
+  assert.equal(inferred?.startCmd, '')
+
+  // 写入 comfy-config.json 后，即使没有环境变量也能识别为可启动
+  writeComfyConfig(root, {root: fakeAki, startCmd: '', source: 'auto'})
+  assert.equal(readComfyConfig(root).root, fakeAki)
+  const svc = createService({
+    baseUrl: 'http://127.0.0.1:8188',
+    online: async () => false,
+    env: {},
+    dataRoot: root,
+  })
+  const st = await svc.status()
+  assert.equal(st.canStart, true)
+  assert.equal(st.state, 'stopped')
+
+  // 原地引导提示已接线到设置/资源库/作品库
+  const manageSrc = readText(uiFile('c2-manage.js'))
+  assert.match(manageSrc, /ComfyUI 启动配置/)
+  assert.match(manageSrc, /从运行中的 ComfyUI 自动识别/)
+  assert.match(manageSrc, /非预置架构模型/)
+  const gallerySrc = readText(uiFile('c2-gallery.js'))
+  assert.match(gallerySrc, /去添加作品目录/)
 })

@@ -423,7 +423,15 @@
       currentCount = h('span', { className: 'c2m-count' })
       currentList = h('div', { className: 'c2m-list' })
       currentSearch.oninput = renderInventoryList
+      const hasUnknownBase = kind === 'models' && currentItems.some(item => item.kind === 'base' && (!item.family || item.family === 'unknown'))
+      const unknownHint = hasUnknownBase
+        ? h('section', { className: 'c2m-panel' },
+          h('p', { className: 'c2m-meta', text: '检测到非预置架构模型（如 SDXL / Flux 等）：预置工作流面向 Krea 2 / MOSS / Qwen / FIBO2，其他架构可直接把一张 ComfyUI 原图 PNG 拖进「收件箱」自动提取工作流使用。' }),
+          h('div', { className: 'c2m-card-actions' }, button('前往收件箱导入原图工作流', () => { tab = 'inbox'; renderTab() })),
+        )
+        : null
       currentTabHost.append(
+        unknownHint,
         h('div', { className: 'c2m-toolbar' }, currentSearch, currentCount),
         currentList,
       )
@@ -2475,7 +2483,12 @@
       tabindex: '-1',
       dataset: { c2mPanel: 'onboarding' },
     }, h('h3', { text: '首次启动自检' }), h('p', { className: 'c2m-empty', text: '正在自检…' }))
-    base.page.append(nav, onboardPanel, dirsPanel, upscalePanel, rolePanel)
+    const comfyPanel = h('section', {
+      className: 'c2m-panel',
+      tabindex: '-1',
+      dataset: { c2mPanel: 'comfy-start' },
+    }, h('h3', { text: 'ComfyUI 启动配置' }), h('p', { className: 'c2m-empty', text: '正在读取 ComfyUI 启动配置…' }))
+    base.page.append(nav, onboardPanel, dirsPanel, comfyPanel, upscalePanel, rolePanel)
 
     const ONBOARD_SKIP_KEY = 'artsense.onboarding.dismissed'
     const CHECK_LABELS = { ok: '通过', warn: '待处理', error: '未通过', unknown: '待检测' }
@@ -2645,6 +2658,7 @@
           + (Number(scan.models) || 0) + ' 个 · 待算校验值 ' + pendingCount
           + ' · 已完成 ' + (Number(scan.percent) || 0) + '%'
           + (warnings ? ' · ' + warnings + ' 项告警' : '')
+          + '（首次扫描大体积模型可能需要 1–5 分钟，列表已可先浏览，期间请勿关闭服务；后续重扫仅需数秒）'
       }
       const total = Number(scan.total) || 0
       const done = Number(scan.done) || 0
@@ -2719,6 +2733,9 @@
         } else if (action === 'add-model-dir') {
           modelDirInput?.focus?.()
           dirsPanel.scrollIntoView?.({ block: 'start' })
+        } else if (action === 'comfy-help') {
+          comfyPanel.scrollIntoView?.({ block: 'start' })
+          comfyPanel.focus?.()
         } else if (action === 'open-dirs') {
           dirsPanel.scrollIntoView?.({ block: 'start' })
           modelDirInput?.focus?.()
@@ -2730,8 +2747,93 @@
       }
     }
 
+    let comfyRootInput = null
+    let comfyCmdInput = null
+    let comfyStatusText = null
+
+    async function loadComfyConfig() {
+      try {
+        const reply = await request('v2-settings', { action: 'comfy-config-get' })
+        if (state.closed) return
+        if (comfyRootInput) comfyRootInput.value = reply?.root || ''
+        if (comfyCmdInput) comfyCmdInput.value = reply?.startCmd || ''
+        if (comfyStatusText) {
+          if (reply?.envOverride) {
+            comfyStatusText.textContent = '当前已通过环境变量（COMFYUI_ROOT / COMFYUI_START_CMD）接管启动配置，环境变量优先于此处设置。'
+          } else if (reply?.root || reply?.startCmd) {
+            comfyStatusText.textContent = (reply.source === 'auto' ? '已从运行中的 ComfyUI 自动记住启动路径' : '已保存手动启动配置')
+              + '，下次 ComfyUI 关闭时可直接由画台唤醒。'
+          } else {
+            comfyStatusText.textContent = '尚未配置自动启动：手动打开一次本机 ComfyUI 连上后会自动记住路径，也可在下方手动填写并保存（无需改系统环境变量）。'
+          }
+        }
+      } catch {
+        if (!state.closed && comfyStatusText) comfyStatusText.textContent = '暂无法读取 ComfyUI 启动配置。'
+      }
+    }
+
+    function buildComfyPanel(panel) {
+      clear(panel)
+      comfyStatusText = h('p', { className: 'c2m-hint', text: '正在读取 ComfyUI 启动配置…' })
+      comfyRootInput = h('input', {
+        className: 'c2m-input',
+        type: 'text',
+        placeholder: '秋叶整合包根目录（选填，例如整合包文件夹路径）',
+        'aria-label': 'ComfyUI 根目录',
+      })
+      comfyCmdInput = h('input', {
+        className: 'c2m-input',
+        type: 'text',
+        placeholder: '自定义启动命令（选填，例如 D:\\ComfyUI\\run.bat）',
+        'aria-label': 'ComfyUI 自定义启动命令',
+      })
+      const saveBtn = button('保存启动配置', async () => {
+        saveBtn.disabled = true
+        try {
+          await request('v2-settings', {
+            action: 'comfy-config-save',
+            root: comfyRootInput.value.trim(),
+            startCmd: comfyCmdInput.value.trim(),
+          })
+          if (state.closed) return
+          showNotice(base.notice, 'ComfyUI 启动配置已保存，立即生效。', 'info')
+          await loadComfyConfig()
+          await runCheck()
+        } catch (error) {
+          if (!state.closed) showNotice(base.notice, safeError(error), 'error')
+        } finally {
+          saveBtn.disabled = false
+        }
+      }, 'c2m-primary')
+      const detectBtn = button('从运行中的 ComfyUI 自动识别', async () => {
+        detectBtn.disabled = true
+        try {
+          await request('v2-settings', { action: 'comfy-config-detect' })
+          if (state.closed) return
+          showNotice(base.notice, '已自动识别并记住当前 ComfyUI 启动路径，下次可直接唤醒。', 'info')
+          await loadComfyConfig()
+          await runCheck()
+        } catch (error) {
+          if (!state.closed) showNotice(base.notice, safeError(error), 'warning')
+        } finally {
+          detectBtn.disabled = false
+        }
+      })
+      panel.append(
+        h('h3', { text: 'ComfyUI 启动配置' }),
+        comfyStatusText,
+        h('div', { className: 'c2m-form-grid' },
+          field('ComfyUI 整合包根目录（选填）', comfyRootInput),
+          field('或自定义启动命令（选填，支持 .bat / python）', comfyCmdInput),
+        ),
+        h('div', { className: 'c2m-card-actions' }, saveBtn, detectBtn),
+      )
+      void loadComfyConfig()
+    }
+
     buildOnboardPanel(onboardPanel)
     buildDirsPanel(dirsPanel)
+    buildComfyPanel(comfyPanel)
 
     async function load() {
       try {
