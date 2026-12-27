@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {dataIdentity} from '../app/lib/data-identity.mjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -26,6 +27,8 @@ export function artsenseDataDir(env = process.env, studioRoot = STUDIO_ROOT) {
 }
 
 const DATA_DIR = artsenseDataDir()
+const explicitDir = Boolean(process.env.ARTSENSE_DATA_DIR?.trim())
+const dataHeaders = () => explicitDir ? {'x-artsense-data':dataIdentity(DATA_DIR)} : {}
 // 使用稳定会话标识，避免 MCP 进程重启后导致 30 分钟有效期内的 planId 失效
 const SESSION_ID = process.env.ARTSENSE_SESSION_ID || 'artsense-mcp-default'
 const SHA256_RE = /^[0-9a-f]{64}$/i
@@ -44,7 +47,7 @@ const RATIO_TABLE = Object.freeze({
   '21:9': [1536, 656],
 })
 
-export const SERVER_INFO = Object.freeze({name: 'art-sense', version: '1.2.1'})
+export const SERVER_INFO = Object.freeze({name: 'art-sense', version: '1.2.2'})
 
 export function normalizeRatioKey(value) {
   if (typeof value !== 'string') return null
@@ -194,14 +197,21 @@ async function isHealthy() {
       signal: AbortSignal.timeout(2500),
       redirect: 'error',
     })
-    return res.ok
-  } catch {
+    if (!res.ok) return false
+    if (explicitDir && (await res.json().catch(()=>null))?.dataDirId !== dataIdentity(DATA_DIR)) {
+      throw Object.assign(Error('正在运行的画台数据目录与 ARTSENSE_DATA_DIR 不一致或无法核对，请检查服务版本、端口与数据目录'),{code:'DATA_DIR_MISMATCH'})
+    }
+    return true
+  } catch (error) {
+    if (error.code === 'DATA_DIR_MISMATCH') throw error
     return false
   }
 }
 
 async function ensureStudioRunning() {
   if (await isHealthy()) return { started: false, healthy: true }
+  const local = /^127[.]0[.]0[.]1:([1-9][0-9]{0,4})$/.exec(STUDIO_ADDR)
+  if (!local || Number(local[1]) > 65535) throw Error('仅自动启动 127.0.0.1 上的画台，请检查 STUDIO_ADDR 或手动启动目标服务'+localhostHint())
   const localEntry = path.join(STUDIO_ROOT, 'local.js')
   if (!fs.existsSync(localEntry)) {
     throw new Error(`找不到 ArtSense 入口文件: ${localEntry}`)
@@ -211,7 +221,7 @@ async function ensureStudioRunning() {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-    env: { ...process.env, ARTSENSE_DATA_DIR: DATA_DIR },
+    env: { ...process.env, ARTSENSE_DATA_DIR: DATA_DIR, ARTSENSE_PORT: local[1] },
   })
   child.unref()
   for (let i = 0; i < 30; i += 1) {
@@ -224,12 +234,13 @@ async function ensureStudioRunning() {
 async function studioApi(route, body = null) {
   await ensureStudioRunning()
   const init = {
+    headers: dataHeaders(),
     redirect: 'error',
     signal: AbortSignal.timeout(apiTimeoutMs(route)),
   }
   if (body !== null) {
     init.method = 'POST'
-    init.headers = {
+    init.headers = { ...dataHeaders(),
       'content-type': 'application/json',
       'x-studio': '1',
     }
@@ -591,10 +602,10 @@ async function fetchStudioImage(imageId, sourceType = 'auto') {
   const url = endpointMap[resolvedType]
   if (!url) throw new Error(`不支持的 sourceType: ${resolvedType}`)
 
-  let res = await fetch(url, { signal: AbortSignal.timeout(15_000), redirect: 'error' })
+  let res = await fetch(url, { headers:dataHeaders(), signal: AbortSignal.timeout(15_000), redirect: 'error' })
   if (!res.ok && sourceType === 'auto' && resolvedType === 'studio') {
     const upUrl = endpointMap.upscale
-    const upRes = await fetch(upUrl, { signal: AbortSignal.timeout(15_000), redirect: 'error' })
+    const upRes = await fetch(upUrl, { headers:dataHeaders(), signal: AbortSignal.timeout(15_000), redirect: 'error' })
     if (upRes.ok) {
       res = upRes
       resolvedType = 'upscale'
@@ -909,7 +920,7 @@ export async function handleToolCall(name, args = {}) {
       const maskPng = pngMod.grayPng(img.width, img.height, pixels)
       const uploadRes = await fetch(`${STUDIO_BASE}local-mask`, {
         method: 'POST',
-        headers: { 'content-type': 'image/png', 'x-studio': '1' },
+        headers: { ...dataHeaders(), 'content-type': 'image/png', 'x-studio': '1' },
         body: maskPng,
         signal: AbortSignal.timeout(15_000),
         redirect: 'error',

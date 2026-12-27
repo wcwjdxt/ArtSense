@@ -118,7 +118,7 @@ input[type=file].c2m-input{padding:7px}
   .c2m-row-card>.c2m-button,.c2m-row-card>.c2m-check{align-self:flex-start}
   .c2m-role-row{grid-template-columns:minmax(0,1fr) auto}
   .c2m-role-row input{grid-column:1/-1}
-  .c2m-role-row button{grid-column:2;grid-row:1}
+  .c2m-role-row .c2m-card-actions{grid-column:2;grid-row:1}
   .c2m-selected-item{grid-template-columns:minmax(0,1fr) auto}
   .c2m-selected-item select{grid-column:1/-1;grid-row:2}
   .c2m-card-grid{grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr))}

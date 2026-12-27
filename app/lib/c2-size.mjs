@@ -1,5 +1,15 @@
 import {workflowParameterCapabilities} from './v2-create.mjs'
 
+// EmptyFlux2LatentImage divides each side by 16 with integer truncation.
+// Legacy schemas can still advertise step 8. Keep stricter template grids.
+export function latentMultiple(node, step = 8){
+ if(node?.class_type!=='EmptyFlux2LatentImage')return step
+ const grid=Number.isInteger(step)&&step>0?step:8
+ let multiple=grid
+ while(multiple%16!==0)multiple+=grid
+ return multiple
+}
+
 // Only expose a single, unambiguous ResolutionSelector -> empty latent pair.
 // Never override template dimensions unless the caller supplies both numbers.
 export function latentSelector(entry){
@@ -18,7 +28,7 @@ export function latentSelector(entry){
  const refs=Object.values(graph).flatMap(n=>Object.values(n.inputs||{})).filter(v=>Array.isArray(v)&&String(v[0])===String(w[0]))
  if(refs.length!==2)return null
  if(slots.some(s=>['width','height'].includes(s.name)||[s.bind].flat().some(k=>(String(k).startsWith(w[0]+'.inputs.')&&!['aspect_ratio','megapixels'].includes(String(k).split('.')[2]))||[id+'.inputs.width',id+'.inputs.height'].includes(k))))return null
- return {id,multiple}
+ return {id,multiple:latentMultiple(node,multiple)}
 }
 export function exposeSize(entry,width,height){
  const selector=latentSelector(entry)

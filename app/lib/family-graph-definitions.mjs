@@ -130,6 +130,7 @@ function promptSlots(promptBind, negativeBind) {
 }
 
 function renderSlots({
+  sizeStep = BASE_STEP,
   widthBind,
   heightBind,
   stepsBind,
@@ -147,14 +148,14 @@ function renderSlots({
       label: '宽度',
       min: BASE_MIN,
       max: BASE_MAX,
-      step: BASE_STEP,
+      step: sizeStep,
     }),
     slot('height', 'number', heightBind, {
       default: height,
       label: '高度',
       min: BASE_MIN,
       max: BASE_MAX,
-      step: BASE_STEP,
+      step: sizeStep,
     }),
     slot('steps', 'number', stepsBind, {
       default: steps,
@@ -435,6 +436,7 @@ function mossDefinition(models) {
     ...promptSlots('29.inputs.text', '36.inputs.text'),
     seedSlot('31.inputs.seed', seed),
     ...renderSlots({
+      sizeStep: 16,
       widthBind: '35.inputs.width',
       heightBind: '35.inputs.height',
       stepsBind: '31.inputs.steps',

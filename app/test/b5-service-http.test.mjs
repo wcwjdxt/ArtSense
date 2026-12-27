@@ -19,6 +19,9 @@ import {
   summarizePlan,
 } from '../../server/mcp-server.mjs'
 import {studio} from '../studio.js'
+import {dataIdentity} from '../lib/data-identity.mjs'
+import {artsenseDataDir} from '../../server/mcp-server.mjs'
+const mcpDir=artsenseDataDir()
 import {applyVariables} from '../engine/workflow.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -436,6 +439,9 @@ test('summarizePlan 使用真实 prepare 的 workflow 键并保留规划字段',
     const plan = app.prepare({prompt: '一只猫在窗台上，电影感', project: 'studio', count: 1})
     assert.equal(typeof plan.workflow, 'string')
     assert.ok(plan.workflow)
+    assert.ok(plan.preview.base)
+    assert.ok(plan.preview.width > 0 && plan.preview.height > 0)
+    assert.ok(Array.isArray(plan.preview.loras))
     const summary = summarizePlan(plan)
     assert.equal(summary.workflow, plan.workflow)
     assert.equal(summary.planId, plan.planId)
@@ -565,7 +571,7 @@ test('MCP studio_upscale schema 暴露 engine/model，start 调用真实转发',
   globalThis.fetch = async (url, init = {}) => {
     const text = String(url)
     if (text.endsWith('/health')) {
-      return new Response(JSON.stringify({ok: true}), {status: 200, headers: {'content-type': 'application/json'}})
+      return new Response(JSON.stringify({ok: true,dataDirId:dataIdentity(mcpDir)}), {status: 200, headers: {'content-type': 'application/json'}})
     }
     calls.push({url: text, body: init.body ? JSON.parse(init.body) : null})
     return new Response(JSON.stringify({jobId: 'job-1', action: 'start'}), {

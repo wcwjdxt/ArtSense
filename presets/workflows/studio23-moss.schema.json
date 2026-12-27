@@ -68,7 +68,7 @@
       "default": 608,
       "min": 64,
       "max": 8192,
-      "step": 8
+      "step": 16
     },
     {
       "name": "height",
@@ -80,7 +80,7 @@
       "default": 816,
       "min": 64,
       "max": 8192,
-      "step": 8
+      "step": 16
     },
     {
       "name": "steps",

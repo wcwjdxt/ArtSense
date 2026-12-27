@@ -646,14 +646,6 @@
     }
     if (!Array.isArray(state.localEdit.blockers)) state.localEdit.blockers = [];
     if (!["online", "manual"].includes(state.localEdit.mode)) state.localEdit.mode = "online";
-    var storedConsent = false;
-    try {
-      storedConsent = Boolean(window.localStorage && window.localStorage.getItem(ONLINE_CONSENT_KEY) === "1");
-    } catch (error) {
-      storedConsent = false;
-    }
-    if (storedConsent) state.localEdit.onlineConsent = true;
-    else if (state.localEdit.onlineConsent !== true) state.localEdit.onlineConsent = false;
     if (state.localEdit.family && !LOCAL_EDIT_FAMILIES.includes(state.localEdit.family)) {
       state.localEdit.family = LOCAL_EDIT_FAMILY_AUTO;
     }
@@ -663,14 +655,31 @@
     return state.localEdit;
   }
 
-  function rememberOnlineConsent() {
+  var visionRequest = 0;
+  async function refreshVisionTarget() {
+    var local = localEditState();
+    var request = ++visionRequest;
+    local.onlineConsent = false;
+    local.target = null;
+    local.once = false;
+    try {
+      var data = await window.B.api("v2-settings", { action: "get" });
+      if (request !== visionRequest) return;
+      local.target = data.visionTarget || null;
+      if (local.target && local.target.id) {
+        local.onlineConsent = window.localStorage.getItem(ONLINE_CONSENT_KEY) === local.target.id;
+      }
+    } catch (error) { /* No stored consent without a verified receiver. */ }
+    renderStage();
+  }
+
+  function rememberOnlineConsent(once) {
     var local = localEditState();
     local.onlineConsent = true;
+    local.once = once;
     try {
-      if (window.localStorage) window.localStorage.setItem(ONLINE_CONSENT_KEY, "1");
-    } catch (error) {
-      /* Session consent still applies when storage is unavailable. */
-    }
+      if (!once) window.localStorage.setItem(ONLINE_CONSENT_KEY, local.target.id);
+    } catch (error) { local.once = true; }
     return local;
   }
 
@@ -806,7 +815,7 @@
         + (original ? " " + original.width + "×" + original.height : "") + " 尺寸。"
       : (local.family ? "" : familyLabel + "：由后端按本机可用模型挑选，失败会自动换下一个系列。");
     if (online && !local.onlineConsent) {
-      return familyNote + "首次线上识别需征得同意：会把当前图缩略图和修改要求发送给 DSH 已配置的视觉模型，用于识别修改轮廓并交给 Studio 直接生成遮罩；不同意不会调用或生成。";
+      return familyNote + "首次线上识别需征得同意：会把当前图缩略图和修改要求发送给 下方指定的视觉模型，用于识别修改轮廓并交给 Studio 直接生成遮罩；不同意不会调用或生成。";
     }
     if (online) {
       return familyNote + "线上识别轮廓，Studio 直接生成遮罩；可随时改用手动遮罩。";
@@ -845,7 +854,7 @@
         return {
           code: "online_consent_required",
           field: "onlineConsent",
-          message: "首次线上识别需要同意：会把当前图的缩略图和修改要求发送给 DSH 已配置的视觉模型。请选择“同意并记住”，或改用手动遮罩。"
+          message: "首次线上识别需要同意：会把当前图的缩略图和修改要求发送给 下方指定的视觉模型。请选择“同意并记住”，或改用手动遮罩。"
         };
       }
       if (!String(text || "").trim()) {
@@ -943,6 +952,7 @@
       + "</div>"
       + '<span class="c2-local-note">'
       + (mask ? "已有手动遮罩优先，清除后才使用线上识别" : "仅使用线上识别或手动遮罩，不自动切换")
+      + (local.onlineConsent && local.target ? ' · ' + esc(local.target.host + " · " + local.target.model) : '')
       + (local.onlineConsent
         ? ' <button class="c2-local-link" type="button" data-action="revoke-online-consent">撤销线上授权</button>'
         : "")
@@ -951,9 +961,13 @@
       + (consentNeeded
         ? '<div class="c2-local-consent" role="note">'
           + '<div class="c2-local-consent-copy"><strong>首次线上识别需同意</strong>'
-          + "<span>会把当前图的缩略图和修改要求发送给 DSH 已配置的视觉模型，用于线上识别轮廓，Studio 直接生成遮罩，不自动切换。</span></div>"
+          + "<span>会把当前图的缩略图和修改要求发送给 下方指定的视觉模型，用于线上识别轮廓，Studio 直接生成遮罩，不自动切换。</span></div>"
           + '<div class="c2-local-consent-actions">'
-          + '<button class="c2-local-btn is-primary" type="button" data-action="grant-online-consent">同意并记住</button>'
+          + (local.target
+            ? '<strong>' + esc(local.target.host + " · " + local.target.model) + '</strong>'
+              + '<button class="c2-local-btn" type="button" data-action="grant-online-once">仅这一次</button>'
+              + '<button class="c2-local-btn is-primary" type="button" data-action="grant-online-consent">同意并记住</button>'
+            : '<button class="c2-local-btn" type="button" data-action="refresh-vision">未确认接收方，配置后重试</button>')
           + '<button class="c2-local-btn" type="button" data-action="set-local-mode" data-value="manual">改用手动</button>'
           + "</div></div>"
         : "")
@@ -1114,6 +1128,8 @@
     var panel = document.getElementById("iterationPanel");
     if (!panel) return;
     var hasActive = Boolean(active);
+    panel.hidden = !hasActive;
+    if (!hasActive) { panel.innerHTML = ""; return; }
     var local = localEditState();
     var localOpen = Boolean(local.open);
     var source = activeSource(active);
@@ -1646,13 +1662,13 @@
     }
   }
 
-  function toggleFav() {
+  async function toggleFav() {
     var active = activeItem();
     if (!active) return;
     var next = !active.fav;
     if (typeof U().fav === "function") {
       try {
-        U().fav(active.id);
+        next = await U().fav(active.id);
       } catch (error) {
         toast(error && error.message ? error.message : "收藏状态更新失败");
         return;
@@ -1969,6 +1985,7 @@
       if (blocked) {
         local.open = true;
         local.blockers = [blocked];
+        if (blocked.code === "online_consent_required" && !local.target) void refreshVisionTarget();
         toast(blocked.message);
         renderStage();
         if (input) input.focus();
@@ -1984,8 +2001,10 @@
           instruction: text,
           family: local.family,
           mode: "online",
+          visionTargetId: local.target?.id || "",
           mask: null
         };
+        if (local.once) local.onlineConsent = false;
       } else {
         S().c2Revision = {
           kind: "local-edit",
@@ -2007,6 +2026,7 @@
       }
       local.blockers = [];
       var done = await runGenerate();
+      if (!done && mode === "online") void refreshVisionTarget();
       var reported = typeof U().localEditBlockers === "function" ? U().localEditBlockers() : [];
       delete S().c2LocalEdit;
       if (S().c2Revision && S().c2Revision.kind === "local-edit") delete S().c2Revision;
@@ -2169,6 +2189,8 @@
     if (action === "toggle-local-edit") {
       var local = localEditState();
       local.open = !local.open;
+      if (local.open) void refreshVisionTarget();
+      else { ++visionRequest; local.onlineConsent = false; local.once = false; }
       local.blockers = [];
       if (!local.open) {
         localMaskUploadGeneration += 1;
@@ -2181,15 +2203,18 @@
       if (!["online", "manual"].includes(value)) return;
       var modeChoice = localEditState();
       modeChoice.mode = value;
+      if (value === "online") void refreshVisionTarget();
       modeChoice.blockers = [];
       renderStage();
       return;
     }
-    if (action === "grant-online-consent") {
-      var consent = rememberOnlineConsent();
+    if (action === "refresh-vision") return refreshVisionTarget();
+    if (action === "grant-online-consent" || action === "grant-online-once") {
+      if (!localEditState().target?.id) return;
+      var consent = rememberOnlineConsent(action === "grant-online-once");
       consent.mode = "online";
       consent.blockers = [];
-      toast("已记住线上识别同意");
+      toast(consent.once ? "仅授权下一次线上识别" : "已记住此接收方和模型");
       renderStage();
       return;
     }
@@ -2554,6 +2579,19 @@
         if (event.target && event.target.id === "thumbRail") updateRailButtons();
       }, true);
       window.addEventListener("studio:change", handleStudioChange);
+      function resetReceiver() {
+        var local = localEditState();
+        local.onlineConsent = false;
+        local.once = false;
+        if (local.open) void refreshVisionTarget();
+      }
+      window.addEventListener("storage", function (event) {
+        if (!event.key || event.key === ONLINE_CONSENT_KEY) resetReceiver();
+      });
+      window.addEventListener("studio:vision-target-changed", function () {
+        revokeOnlineConsent();
+        resetReceiver();
+      });
       window.addEventListener("c2:progress", onProgress);
       window.addEventListener("resize", handleResize, { passive: true });
       state.bound = true;

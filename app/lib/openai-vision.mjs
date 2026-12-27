@@ -22,6 +22,7 @@ function normalizeBaseUrl(value) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('API 地址仅支持 http:// 或 https://')
   }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) throw Error('API 地址不能包含账号、密码、查询参数或片段')
   return trimmed
 }
 
@@ -49,14 +50,12 @@ export function readOpenAiConfig(root) {
       if (isRecord(parsed)) stored = parsed
     }
   } catch {}
-  const baseUrl = typeof stored.baseUrl === 'string' && stored.baseUrl.trim()
-    ? stored.baseUrl.trim().replace(/\/+$/, '')
-    : (process.env.STUDIO_LLM_BASE_URL || '').trim().replace(/\/+$/, '')
-  const apiKey = typeof stored.apiKey === 'string' && stored.apiKey.trim()
-    ? stored.apiKey.trim()
-    : (process.env.STUDIO_LLM_API_KEY || '').trim()
-  const defaultModel = typeof stored.defaultModel === 'string' && stored.defaultModel.trim()
-    ? stored.defaultModel.trim()
+  // An explicitly saved empty value is a reset, not permission to reuse an environment credential.
+  const envUrl = (process.env.STUDIO_LLM_BASE_URL || '').trim().replace(/\/+$/, '')
+  const baseUrl = typeof stored.baseUrl === 'string' ? stored.baseUrl.trim().replace(/\/+$/, '') : envUrl
+  const apiKey = typeof stored.apiKey === 'string' ? stored.apiKey.trim()
+    : baseUrl === envUrl ? (process.env.STUDIO_LLM_API_KEY || '').trim() : ''
+  const defaultModel = typeof stored.defaultModel === 'string' ? stored.defaultModel.trim()
     : (process.env.STUDIO_LLM_MODEL || '').trim()
   return { baseUrl, apiKey, defaultModel }
 }
@@ -76,11 +75,10 @@ export function saveOpenAiConfig(root, input) {
   const prev = readOpenAiConfig(root)
   const baseUrl = input.baseUrl === undefined ? prev.baseUrl : normalizeBaseUrl(input.baseUrl)
   const defaultModel = input.defaultModel === undefined ? prev.defaultModel : normalizeModelName(input.defaultModel)
-  let apiKey = prev.apiKey
-  if (typeof input.apiKey === 'string') {
+  let apiKey = baseUrl === prev.baseUrl && !input.clearKey ? prev.apiKey : ''
+  if (!input.clearKey && typeof input.apiKey === 'string') {
     const cleaned = input.apiKey.trim()
     if (cleaned) apiKey = cleaned
-    else if (input.clearKey === true) apiKey = ''
   }
   fs.mkdirSync(root, { recursive: true })
   const file = path.join(root, CONFIG_FILE)
@@ -109,10 +107,11 @@ function extractTextFromResponse(data) {
 
 export function createOpenAiVision({ root, route = null } = {}) {
   const resolvedRoot = path.resolve(root || path.join(process.cwd(), 'local-data'))
+  const pinnedConfig = route ? readOpenAiConfig(resolvedRoot) : null
   const boundRoute = isRecord(route) ? { ...route } : null
 
   function inspect() {
-    const cfg = readOpenAiConfig(resolvedRoot)
+    const cfg = pinnedConfig || readOpenAiConfig(resolvedRoot)
     const provider = boundRoute?.provider || 'openai-compatible'
     const model = cfg.defaultModel || boundRoute?.model || ''
     if (!cfg.baseUrl) {
@@ -135,7 +134,7 @@ export function createOpenAiVision({ root, route = null } = {}) {
   }
 
   async function callChat({ model, prompt, images = [], signal }) {
-    const cfg = readOpenAiConfig(resolvedRoot)
+    const cfg = pinnedConfig || readOpenAiConfig(resolvedRoot)
     if (!cfg.baseUrl) {
       throw new Error('未配置独立 API 地址，请先在设置页保存 Base URL 与 API Key')
     }
@@ -160,7 +159,7 @@ export function createOpenAiVision({ root, route = null } = {}) {
     if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`
     const effectiveSignal = signal || AbortSignal.timeout(120_000)
     const res = await fetch(endpoint, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers,
       signal: effectiveSignal,
       body: JSON.stringify({

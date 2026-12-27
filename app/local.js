@@ -11,7 +11,7 @@ import {ensureDataDir} from './service.js'
 import {writeJsonAtomic} from './lib/util.mjs'
 
 const DEFAULT_PORT = 18944
-const DEFAULT_ADDR = '127.0.0.1:' + DEFAULT_PORT
+const DEFAULT_ADDR = '127.0.0.1:' + (Number(process.env.ARTSENSE_PORT) || DEFAULT_PORT)
 const legacy = 'http://127.0.0.1:18943' + base
 const cli = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
 const PRESET_ROOT_FILES = ['model-families.json', 'author-library.json', 'p7-profiles.json']
@@ -242,6 +242,8 @@ export async function startServer({dshVision, port = DEFAULT_PORT, quiet = false
   return server
 }
 if (cli) {
-  await startServer()
+  const port=Number(process.env.ARTSENSE_PORT || DEFAULT_PORT)
+  if(!Number.isInteger(port)||port<1||port>65535)throw Error('ARTSENSE_PORT 必须是有效端口')
+  await startServer({port})
   if (process.argv.includes('--open')) openPage()
 }

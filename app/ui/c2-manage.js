@@ -355,7 +355,7 @@
       summaryHost.append(summaryGrid([
         ['底模', byKind.base || 0, '受管与已登记'],
         ['LoRA', byKind.lora || 0, '含加速与技术模型'],
-        ['工作流', byKind.workflow || 0, '真实模板数量'],
+        ['工作流', manifest.scannedAt ? byKind.workflow || 0 : '待索引', manifest.scannedAt ? '已登记模板' : '点击「更新档案」收录内置模板'],
         ['待确认计划', data?.plans?.length || 0, '执行前必须人工确认'],
         ['归档/隔离', data?.removed?.length || 0, '可恢复或校验后删除'],
         ['收件箱', data?.inboxCount || 0, '等待生成导入计划'],
@@ -431,7 +431,7 @@
         )
         : null
       currentTabHost.append(
-        unknownHint,
+        ...(unknownHint ? [unknownHint] : []),
         h('div', { className: 'c2m-toolbar' }, currentSearch, currentCount),
         currentList,
       )
@@ -469,7 +469,7 @@
               : h('p', { className: 'c2m-empty', text: '相比上次清单没有新增或缺失变化。' }),
           ),
         ),
-        detection ? renderDetection() : null,
+        ...(detection ? [renderDetection()] : []),
         h('section', { className: 'c2m-panel' },
           h('h3', { text: '最近操作记录' }),
           audit.length
@@ -2496,12 +2496,12 @@
       className: 'c2m-panel',
       tabindex: '-1',
       dataset: { c2mPanel: 'model-dirs' },
-    }, h('h3', { text: '资源目录' }), h('p', { className: 'c2m-empty', text: '正在读取目录配置…' }))
+    }, h('h3', { text: '资源目录' }))
     const onboardPanel = h('section', {
       className: 'c2m-panel',
       tabindex: '-1',
       dataset: { c2mPanel: 'onboarding' },
-    }, h('h3', { text: '首次启动自检' }), h('p', { className: 'c2m-empty', text: '正在自检…' }))
+    }, h('h3', { text: '首次启动自检' }))
     const comfyPanel = h('section', {
       className: 'c2m-panel',
       tabindex: '-1',
@@ -2873,10 +2873,10 @@
         if (state.closed) return
         clear(rolePanel)
         const badgeText = data.standalone
-          ? (data.ready ? '独立 API 已就绪' : '待配置独立 API')
+          ? (data.ready ? '独立 API 已配置' : '待配置独立 API')
           : (data.ready ? 'DSH 服务已就绪' : 'DSH 服务未就绪')
         const hintText = data.standalone
-          ? '独立运行模式：填写兼容 OpenAI 的 API 地址（如 DeepSeek、Gemini OpenAI 端点、OpenRouter 或本地 Ollama）与密钥即可启用全部 5 个 AI 角色，无需启动 DSH。'
+          ? '独立运行模式：填写兼容 OpenAI 的 API 地址（如 DeepSeek、Gemini OpenAI 端点、OpenRouter 或本地 Ollama）与密钥后可分别测试 5 个 AI 角色。参考图分析需要支持读图的模型。'
           : '使用 DSH 已配置的供应商与模型标识。强化会发送创作文本；测试只发送短文本。'
         rolePanel.append(
           h('div', { className: 'c2m-panel-head' }, h('h3', { text: 'AI 角色与服务' }), h('span', { className: 'c2m-badge ' + (data.ready ? 'is-ok' : 'is-warn'), text: badgeText })),
@@ -2884,6 +2884,9 @@
         )
         const form = h('form', { className: 'c2m-role-form' })
         let apiBaseInput = null
+        let dirty = false
+        let clearKey = null
+        form.oninput = () => { dirty = true }
         let apiKeyInput = null
         let apiModelInput = null
         if (data.standalone) {
@@ -2903,6 +2906,19 @@
             value: '',
             'aria-label': '独立 API 密钥',
           })
+          clearKey = checkbox('保存时清除已存密钥')
+          const resetKey = () => {
+            dirty = true
+            apiKeyInput.value = ''
+            apiKeyInput.placeholder = apiBaseInput.value.trim().replace(/\/+$/, '') === cfg.baseUrl && cfg.hasKey
+              ? '同一地址留空可保留密钥' : '更换地址不会沿用旧密钥，请按需填写'
+          }
+          apiBaseInput.oninput = resetKey
+          clearKey.input.onchange = () => {
+            dirty = true
+            apiKeyInput.disabled = clearKey.input.checked
+            if (clearKey.input.checked) apiKeyInput.value = ''
+          }
           apiModelInput = h('input', {
             className: 'c2m-input',
             type: 'text',
@@ -2920,6 +2936,7 @@
           for (const preset of presets) {
             presetBar.append(button(preset.label, () => {
               apiBaseInput.value = preset.baseUrl
+              resetKey()
               apiModelInput.value = preset.model
               for (const roleInput of Object.values(inputs)) {
                 roleInput.provider.value = preset.provider
@@ -2931,7 +2948,8 @@
           form.append(
             presetBar,
             field('独立 API 地址（Base URL）', apiBaseInput),
-            field('API Key（本地安全保存，不回传明文）', apiKeyInput),
+            field('API Key（更换地址后需重新填写）', apiKeyInput),
+            clearKey.wrap,
             field('统一默认模型（可选，填写后覆盖下方所有角色模型）', apiModelInput),
           )
         }
@@ -2941,8 +2959,27 @@
           const provider = h('input', { className: 'c2m-input', type: 'text', required: true, value: route.provider || '', 'aria-label': label + '供应商' })
           const model = h('input', { className: 'c2m-input', type: 'text', required: true, value: route.model || '', 'aria-label': label + '模型' })
           inputs[role] = { provider, model }
-          const test = button('测试', () => void testRole(role, test))
-          form.append(h('div', { className: 'c2m-role-row' }, h('strong', { text: label }), provider, model, test))
+          const test = button('测试文本', () => {
+            if (dirty) return showNotice(base.notice, '请先保存 AI 角色，再测试新设置。', 'warning')
+            void testRole(role, test)
+          })
+          const actions = h('div', { className: 'c2m-card-actions' }, test)
+          if (role === 'vision') {
+            const probe = button('测试读图', async () => {
+              if (dirty) return showNotice(base.notice, '请先保存 AI 角色，再测试新设置。', 'warning')
+              const target = data.visionTarget
+              if (!target) return showNotice(base.notice, '请先配置识图服务。', 'warning')
+              if (!win.confirm('将发送一张随机黑白测试图给 ' + target.host + ' · ' + target.model + '，可能产生 API 费用。不会使用你的图片。继续吗？')) return
+              probe.disabled = true
+              try {
+                const result = await request('v2-settings', { action: 'test-vision', targetId: target.id })
+                showNotice(base.notice, result.ok ? '已正确识别测试图。' : '测试图识别结果不符，未验证读图能力。', result.ok ? 'info' : 'warning')
+              } catch (error) { showNotice(base.notice, safeError(error), 'error') }
+              finally { probe.disabled = false }
+            })
+            actions.append(probe)
+          }
+          form.append(h('div', { className: 'c2m-role-row' }, h('strong', { text: label }), provider, model, actions))
         }
         const automatic = checkbox('定时检测资源变化', { checked: data.automatic === true })
         const save = h('button', { type: 'submit', className: 'c2m-button c2m-primary', text: '保存 AI 角色' })
@@ -2950,6 +2987,7 @@
         form.onsubmit = async event => {
           event.preventDefault()
           save.disabled = true
+          form.inert = true
           try {
             const routes = Object.fromEntries(Object.entries(inputs).map(([role, item]) => [role, { provider: item.provider.value.trim(), model: item.model.value.trim() }]))
             const payload = { action: 'save', routes, automatic: automatic.input.checked }
@@ -2958,19 +2996,26 @@
                 baseUrl: apiBaseInput.value.trim(),
                 defaultModel: apiModelInput ? apiModelInput.value.trim() : '',
               }
-              if (apiKeyInput && apiKeyInput.value.trim()) {
+              if (clearKey?.input.checked) payload.apiConfig.clearKey = true
+              else if (apiKeyInput && apiKeyInput.value.trim()) {
                 payload.apiConfig.apiKey = apiKeyInput.value.trim()
               }
             }
             const reply = await request('v2-settings', payload)
+            if (data.visionTarget?.id !== reply.visionTarget?.id) {
+              win.dispatchEvent(new Event('studio:vision-target-changed'))
+            }
             if (state.closed) return
+            dirty = false
+            if (clearKey) { clearKey.input.checked = false; apiKeyInput.disabled = false }
+            data.visionTarget = reply.visionTarget
             data.routes = reply.routes || routes
             data.ready = reply.ready === true
-            if (reply.apiConfig) data.apiConfig = reply.apiConfig
+            if (reply.apiConfig) data.apiConfig = Object.assign(data.apiConfig || {}, reply.apiConfig)
             const badgeEl = rolePanel.querySelector('.c2m-badge')
             if (badgeEl && data.standalone) {
               badgeEl.className = 'c2m-badge ' + (data.ready ? 'is-ok' : 'is-warn')
-              badgeEl.textContent = data.ready ? '独立 API 已就绪' : '待配置独立 API'
+              badgeEl.textContent = data.ready ? '独立 API 已配置' : '待配置独立 API'
             }
             if (apiKeyInput && data.apiConfig) {
               apiKeyInput.value = ''
@@ -2980,7 +3025,7 @@
             showNotice(base.notice, 'AI 角色设置已保存，下一次调用生效。')
           } catch (error) {
             showNotice(base.notice, safeError(error), 'error')
-          } finally { save.disabled = false }
+          } finally { save.disabled = false; form.inert = false }
         }
         rolePanel.append(form)
         try {
@@ -3002,7 +3047,7 @@
       try {
         const reply = await request('v2-settings', { action: 'test', role })
         if (state.closed) return
-        showNotice(base.notice, ROLE_LABELS[role] + (reply.ok ? '测试已响应。' : '测试未响应。'), reply.ok ? 'info' : 'warning')
+        showNotice(base.notice, ROLE_LABELS[role] + (reply.ok ? '文本已响应，尚未验证读图能力。' : '测试未响应。'), reply.ok ? 'info' : 'warning')
       } catch (error) {
         showNotice(base.notice, safeError(error), 'error')
       } finally { node.disabled = false }

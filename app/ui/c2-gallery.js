@@ -1,15 +1,12 @@
 (function (global) {
   'use strict'
 
-  const FAVORITES_KEY = 'studio.c2.favorites.v1'
   const VERDICTS_KEY = 'c2:gallery-verdicts-v1'
   const PAGE_SIZE = 24
   const FETCH_LIMIT = 60
   const MAX_INDEX_PAGES = 50
   const SHA256 = /^[0-9a-f]{64}$/
   const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
-  const remoteFavoriteOverrides = new Map()
-  let favoriteGuardInstalled = false
   const TRUSTED_IMAGE_ROUTES = new Set(['gallery-image', 'upscale-image', 'image', 'reference', 'author-image'])
   const FILTERS = [
     { id: 'all', label: '全部', icon: 'layout-grid' },
@@ -741,25 +738,7 @@
   }
 
   function readFavorites() {
-    try {
-      const raw = global.localStorage && global.localStorage.getItem(FAVORITES_KEY)
-      if (!raw) return new Set()
-      const parsed = JSON.parse(raw)
-      if (!Array.isArray(parsed)) return new Set()
-      return new Set(parsed.map(safeId).filter(Boolean).slice(0, 2000))
-    } catch {
-      return new Set()
-    }
-  }
-
-  function writeFavorites(list) {
-    try {
-      if (!global.localStorage) return false
-      global.localStorage.setItem(FAVORITES_KEY, JSON.stringify(uniqueStrings(list).slice(0, 2000)))
-      return true
-    } catch {
-      return false
-    }
+    return new Set(global.U?.favoriteIds?.() || [])
   }
 
   function readLocalVerdicts() {
@@ -828,56 +807,6 @@
     const current = readLocalVerdicts()
     current[key] = { verdict, at: Date.now() }
     return writeLocalVerdicts(current)
-  }
-
-  function applyFavoriteOverrides() {
-    if (!remoteFavoriteOverrides.size) return false
-    const current = readFavorites()
-    let changed = false
-    for (const [id, desired] of remoteFavoriteOverrides) {
-      const key = safeId(id)
-      if (!key) continue
-      if (desired && !current.has(key)) {
-        current.add(key)
-        changed = true
-      } else if (!desired && current.has(key)) {
-        current.delete(key)
-        changed = true
-      }
-    }
-    return changed ? writeFavorites([...current]) : false
-  }
-
-  function rememberFavoriteIntent(item, desired, taskOwned) {
-    if (!item) return
-    const canonical = canonicalFavoriteId(item)
-    const aliases = uniqueStrings([...(item.aliases || []), item.id])
-    for (const alias of aliases) {
-      if (alias === canonical) continue
-      remoteFavoriteOverrides.set(alias, false)
-    }
-    if (!canonical) return
-    if (taskOwned) remoteFavoriteOverrides.delete(canonical)
-    else remoteFavoriteOverrides.set(canonical, Boolean(desired))
-  }
-
-  function onGlobalFavoriteStorage(event) {
-    if (!remoteFavoriteOverrides.size) return
-    if (event && event.key && event.key !== FAVORITES_KEY) return
-    const stored = readFavorites()
-    for (const id of remoteFavoriteOverrides.keys()) {
-      remoteFavoriteOverrides.set(id, stored.has(id))
-    }
-  }
-
-  function installFavoriteGuard() {
-    if (favoriteGuardInstalled) return
-    favoriteGuardInstalled = true
-    if (typeof global.addEventListener !== 'function') return
-    global.addEventListener('studio:change', applyFavoriteOverrides)
-    global.addEventListener('pagehide', applyFavoriteOverrides)
-    global.addEventListener('beforeunload', applyFavoriteOverrides)
-    global.addEventListener('storage', onGlobalFavoriteStorage)
   }
 
   function canonicalFavoriteId(item) {
@@ -2501,21 +2430,16 @@
       return state.items.find(item => item.id === descriptor.itemId) || state.detail || null
     }
 
-    function toggleFavorite(item, options = {}) {
+    async function toggleFavorite(item, options = {}) {
       const desired = !isFavorite(item, state.favorites)
       const previous = !desired
-      const next = new Set(state.favorites)
-      for (const alias of item.aliases || []) next.delete(alias)
-      next.delete(item.id)
-      if (desired) {
-        const canonical = canonicalFavoriteId(item)
-        if (canonical) next.add(canonical)
-      }
-      if (!writeFavorites([...next])) {
-        bridgeToast('浏览器存储不可用，收藏状态未保存')
+      const ids = uniqueStrings([canonicalFavoriteId(item), item.id, ...(item.aliases || [])])
+      try {
+        state.favorites = new Set(await global.U.setFavorite(ids, desired))
+      } catch (error) {
+        bridgeToast('收藏未保存，' + (error.message || '请重试'))
         return false
       }
-      state.favorites = next
       const source = stateObject()
       const rawItems = Array.isArray(source.items) ? source.items : []
       let matchedTask = false
@@ -2527,7 +2451,6 @@
           matchedTask = true
         }
       }
-      rememberFavoriteIntent(item, desired, matchedTask)
       const actions = actionsObject()
       if (matchedTask && typeof actions.sync === 'function') {
         try { actions.sync() } catch {}
@@ -2981,14 +2904,6 @@
 
     function onStorage(event) {
       if (disposed) return
-      if (event && event.key && event.key !== FAVORITES_KEY && event.key !== VERDICTS_KEY) return
-      if (!event || !event.key || event.key === FAVORITES_KEY) {
-        state.favorites = readFavorites()
-        for (const item of state.items) refreshItemViews(item)
-        if (state.detail) refreshDetail(state.detail)
-        if (state.filter === 'favorites') void load({ quiet: true })
-        else updateChrome()
-      }
       if (!event || !event.key || event.key === VERDICTS_KEY) {
         state.localVerdicts = readLocalVerdicts()
         if (state.filter === 'pending') void load({ quiet: true })
@@ -3181,5 +3096,5 @@
       return createGalleryView(host, key)
     },
   }
-  installFavoriteGuard()
+
 })(window)

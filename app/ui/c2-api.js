@@ -871,14 +871,6 @@
   }
 
   function loadSidecars() {
-    favoritesCache = new Set();
-    var favorites = readJson(FAVORITES_KEY, []);
-    if (Array.isArray(favorites)) {
-      favorites.forEach(function (id) {
-        var key = cleanLine(id, 256);
-        if (key) favoritesCache.add(key);
-      });
-    }
     var meta = readJson(ITEM_META_KEY, {});
     itemMetaCache = isRecord(meta) ? meta : {};
     var jobs = readJson(JOB_META_KEY, {});
@@ -899,19 +891,58 @@
     writeJson(JOB_META_KEY, jobMetaCache);
   }
 
+  var favoriteDirectory = "";
+  var favoriteQueue = Promise.resolve();
+  function queueFavorites(operation) {
+    var run = favoriteQueue.then(operation);
+    favoriteQueue = run.catch(function () {});
+    return run;
+  }
+
+  function applyFavorites(result) {
+    if (!result?.directory || !Array.isArray(result.ids)) throw Error("无法读取画台收藏");
+    if (favoriteDirectory && result.directory !== favoriteDirectory) throw Error("数据目录已改变，请刷新画台");
+    favoriteDirectory = result.directory;
+    favoritesCache = new Set(result.ids);
+    S.items.concat(S.c2Alternatives).forEach(function (item) {
+      if (item && item.id) item.fav = favoritesCache.has(item.id);
+    });
+  }
+
+  async function refreshFavorites(migrate) {
+    var snapshot = await api("v2-settings", {action:"favorites"});
+    applyFavorites(snapshot);
+    if (migrate && !readJson(FAVORITES_KEY + ".migrated", null)) {
+      // The old list remains untouched as a backup. Only the first directory imports it.
+      var legacy = readJson(FAVORITES_KEY, []);
+      if (Array.isArray(legacy) && legacy.length) {
+        var owner = readJson(FAVORITES_KEY + ".owner", "");
+        if (owner && owner !== favoriteDirectory) return;
+        if (!writeJson(FAVORITES_KEY + ".owner", favoriteDirectory)) throw Error("无法记录收藏迁移目录");
+        for (var i = 0; i < legacy.length; i += 32) {
+          await api("v2-settings", {action:"favorites-import", directory:favoriteDirectory, ids:legacy.slice(i, i + 32)});
+        }
+        applyFavorites(await api("v2-settings", {action:"favorites"}));
+        writeJson(FAVORITES_KEY + ".migrated", favoriteDirectory);
+      }
+    }
+  }
+
+  function setFavorite(ids, selected) {
+    return queueFavorites(async function () {
+      if (!favoriteDirectory) throw Error("收藏尚未加载，请刷新画台");
+      applyFavorites(await api("v2-settings", { action:"favorite-set", directory:favoriteDirectory, ids:ids, selected:selected }));
+      writeJson(FAVORITES_KEY + ".changed", Math.random());
+      dispatchChange();
+      return Array.from(favoritesCache);
+    });
+  }
+
   function persistSidecars() {
-    var known = new Set();
     var meta = {};
     S.items.concat(S.c2Alternatives).forEach(function (item) {
-      if (!item || !item.id) return;
-      known.add(item.id);
-      if (item.fav) favoritesCache.add(item.id);
-      else favoritesCache.delete(item.id);
-      meta[item.id] = { trash: Boolean(item.trash), pending: Boolean(item.pending) };
+      if (item && item.id) meta[item.id] = { trash: Boolean(item.trash), pending: Boolean(item.pending) };
     });
-    var favorites = Array.from(favoritesCache).filter(function (id) { return typeof id === "string" && id; });
-    if (favorites.length > 1000) favorites = favorites.slice(favorites.length - 1000);
-    writeJson(FAVORITES_KEY, favorites);
     itemMetaCache = meta;
     writeJson(ITEM_META_KEY, meta);
   }
@@ -2622,6 +2653,44 @@
     }
   }
 
+  function confirmPlan(plan, token) {
+    var details = plan.preview || {};
+    var loras = (details.loras || []).map(function (row) {
+      return row.id + " × " + row.strength;
+    });
+    var size = details.width && details.height ? details.width + " × " + details.height : "由工作流决定";
+    var lines = [
+      ["底模", details.base || plan.modelSelection?.baseId || "由工作流决定"],
+      ["工作流", plan.template || plan.workflow || "自动"],
+      ["LoRA", loras.join("、") || "未检测到启用项"],
+      ["尺寸与数量", size + " · " + (plan.count || 1) + " 张"],
+      ["采样", (plan.steps ? plan.steps + " 步" : "工作流默认步数") + " · " +
+        (plan.acceleration || (plan.accelerated === true ? "加速" : plan.accelerated === false ? "原生" : "加速状态未知"))]
+    ];
+    if (plan.unverified) lines.push(["待核对", "部分资源尚未验证，连接 ComfyUI 后会再次检查"]);
+    var dialog = document.createElement("dialog");
+    dialog.className = "c2-plan-dialog";
+    dialog.setAttribute("aria-label", "确认生成方案");
+    dialog.innerHTML = '<h2>确认生成方案</h2><dl></dl><form method="dialog"><button value="back" autofocus>返回调整</button><button value="submit">按此方案生成</button></form>';
+    var list = dialog.querySelector("dl");
+    lines.forEach(function (pair) {
+      var label = document.createElement("dt"), value = document.createElement("dd");
+      label.textContent = pair[0];
+      value.textContent = pair[1];
+      list.append(label, value);
+    });
+    document.body.append(dialog);
+    return new Promise(function (resolve) {
+      token.cancelWait = function () { dialog.close("back"); };
+      dialog.onclose = function () {
+        token.cancelWait = null;
+        dialog.remove();
+        resolve(dialog.returnValue === "submit");
+      };
+      dialog.showModal();
+    });
+  }
+
   async function createJobWithPlan(input, token) {
     if (token.cancelled) {
       var stopped = Error("已停止等待生成");
@@ -2673,6 +2742,10 @@
       cancelled.code = "CANCELLED";
       throw cancelled;
     }
+    if (token.preview && planned.preview && !(await confirmPlan(planned, token))) {
+      throw Object.assign(Error("已返回调整，未提交生成任务"), {code:"PLAN_CANCELLED"});
+    }
+    if (token.cancelled) throw Object.assign(Error("已取消"), {code:"CANCELLED"});
     emitProgress("正在提交本机生成任务", 0, Math.max(1, Number(input.count) || 1));
     var job = await api("generate", { session: input.session, planId: planned.planId });
     if (!isRecord(job) || typeof job.id !== "string" || !job.id) throw Error("生成接口未返回有效任务编号");
@@ -3059,6 +3132,8 @@
     if (initPromise) return initPromise;
     initPromise = (async function () {
       loadSidecars();
+      try { await queueFavorites(function () { return refreshFavorites(true); }); }
+      catch (error) { toast("收藏加载未完成，旧记录已保留：" + safeError(error)); }
       var saved = readJson(STORE_KEY, null);
       if (saved) restoreConfig(saved);
       normalizeState();
@@ -3344,16 +3419,14 @@
     return true;
   }
 
-  function fav(id) {
+  async function fav(id) {
     normalizeState();
     var key = String(id || S.active || "");
     if (!key) return false;
     var item = S.items.find(function (entry) { return entry.id === key; })
       || S.c2Alternatives.find(function (entry) { return entry.id === key; });
     if (!item) return false;
-    item.fav = !item.fav;
-    if (item.fav) favoritesCache.add(item.id);
-    else favoritesCache.delete(item.id);
+    await setFavorite([item.id], !item.fav);
     sync();
     return item.fav;
   }
@@ -3994,6 +4067,7 @@
         source: "create",
         session: sessionId(),
         autoMask: true,
+        visionTargetId: local.visionTargetId || "",
         editSource: source
       };
       if (family) autoInput.family = family;
@@ -4197,6 +4271,7 @@
       original = S.prompt;
       parentId = S.c2Parent && typeof S.c2Parent === "object" ? S.c2Parent.id : S.c2Parent;
       }
+      token.preview = !localEditRun && !S.c2Revision;
       var created;
       try {
         created = await createJobWithPlan(input, token);
@@ -4229,6 +4304,7 @@
       else toast("已生成 " + images.length + " 张作品" + (revisionSkill ? "；提示词 Skill：" + revisionSkill : ""));
       return true;
     } catch (error) {
+      if (error?.code === "PLAN_CANCELLED") { toast(error.message); return false; }
       if (error && error.code === "CANCELLED") {
         emitProgress("已停止等待生成；已提交任务可能继续", 0, 1);
         return false;
@@ -4412,6 +4488,8 @@
   }
 
   window.U = {
+    favoriteIds: function () { return Array.from(favoritesCache); },
+    setFavorite: setFavorite,
     esc: esc,
     toast: toast,
     init: init,
@@ -4483,6 +4561,14 @@
   if (restored) restoreConfig(restored);
   normalizeState();
   if (typeof window.addEventListener === "function") {
+    function reloadFavorites() {
+      if (!favoriteDirectory) return;
+      queueFavorites(function () { return refreshFavorites(false); }).then(dispatchChange).catch(function (e) { toast(safeError(e)); });
+    }
+    window.addEventListener("storage", function (event) {
+      if (event.key === FAVORITES_KEY + ".changed") reloadFavorites();
+    });
+    window.addEventListener("focus", reloadFavorites);
     window.addEventListener("pagehide", function () { save(); });
   }
 })();

@@ -39,7 +39,7 @@ test('ARTSENSE_DATA_DIR 非空时优先，空值与非法值回退默认数据�
   assert.equal(resolveDataDir(`  ${custom}  `), path.resolve(custom))
   assert.equal(resolveDataDir(''), path.resolve(DEFAULT_DATA_DIR))
   assert.equal(resolveDataDir('   '), path.resolve(DEFAULT_DATA_DIR))
-  assert.equal(resolveDataDir(undefined), path.resolve(DEFAULT_DATA_DIR))
+  assert.equal(resolveDataDir(undefined), resolveDataDir(process.env.ARTSENSE_DATA_DIR ?? ''))
   assert.equal(resolveDataDir('bad\u0000dir'), path.resolve(DEFAULT_DATA_DIR))
   assert.equal(resolveDataDir('bad\u0007dir'), path.resolve(DEFAULT_DATA_DIR))
 })

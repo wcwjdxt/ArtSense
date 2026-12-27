@@ -725,7 +725,7 @@ export function createOnboardingTools({
   items.push({
    key:'comfy',title:'ComfyUI 连接',status:online?'ok':(status?.canStart?'warn':'error'),ok:online,
    summary:online?'ComfyUI 已连接':(typeof status?.message==='string'&&status.message?status.message:'尚未连接 ComfyUI'),
-   detail:online?'':`地址 ${baseUrl}`,
+   detail:online?'':(()=>{try{return '地址 '+new URL(baseUrl).host}catch{return '地址格式无效'}})(),
    fix:online?null:{label:status?.canStart?'启动 ComfyUI':'查看启动方式',action:status?.canStart?'start-service':'comfy-help',
     hint:status?.canStart?'将用本机或自定义命令拉起 ComfyUI':'先在终端手动启动 ComfyUI，或设置 COMFYUI_START_CMD 后重试'},
   })

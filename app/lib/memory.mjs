@@ -1,3 +1,4 @@
+import {dataIdentity} from './data-identity.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -18,6 +19,7 @@ const SCOPES = ['task', 'project', 'category', 'global']
 const VERDICTS = ['read', 'undo', 'kept', 'adopted', 'rejected']
 const RECOMMENDABLE = ['adopted', 'kept', 'rejected']
 const schema = `
+CREATE TABLE IF NOT EXISTS favorites(id TEXT PRIMARY KEY, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS recipe_archive(
  source TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source,id));
 CREATE TABLE IF NOT EXISTS history(
@@ -330,5 +332,27 @@ export function openMemory(root) {
     return { path: row.path, hash: row.digest }
   }
 
-  return { ingest, review, recommend, issue, resolve, projects, historicalImage }
+  const dataDirId = dataIdentity(root)
+  function favorites({action, directory, ids, selected}) {
+    const writing = action !== 'favorites'
+    if (writing && directory !== dataDirId) throw Error('数据目录已改变，请刷新后重试')
+    if (writing && (!Array.isArray(ids) || !ids.length || ids.length > 100 ||
+        ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 512 || /[\x00-\x1f\x7f-\x9f]/.test(id)))) throw Error('收藏编号无效')
+    return dbRun(db => {
+      if (action === 'favorites-import') {
+        // Keep tombstones so a second browser cannot restore previously removed favorites.
+        const add = db.prepare('INSERT OR IGNORE INTO favorites VALUES(?,1)')
+        for (const id of ids) add.run(id)
+        return {ok:true}
+      }
+      if (action === 'favorite-set') {
+        if (typeof selected !== 'boolean') throw Error('收藏操作无效')
+        const set = db.prepare('INSERT INTO favorites VALUES(?,?) ON CONFLICT(id) DO UPDATE SET active=excluded.active')
+        for (const id of ids) set.run(id, selected && id === ids[0] ? 1 : 0)
+      }
+      return {directory:dataDirId, ids:db.prepare('SELECT id FROM favorites WHERE active=1').all().map(row => row.id)}
+    }, writing)
+  }
+
+  return { ingest, review, recommend, issue, resolve, projects, historicalImage, favorites }
 }

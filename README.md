@@ -6,7 +6,7 @@
 
 **省心托管 · AI 自动挑搭配 · 换台机器也能 3 分钟直出第一张图的本地 ComfyUI 共创画台与作品库**
 
-[![Release](https://img.shields.io/badge/release-v1.2.1-2563eb.svg)](https://github.com/wcwjdxt/ArtSense/releases/tag/v1.2.1)
+[![Release](https://img.shields.io/badge/release-v1.2.2-2563eb.svg)](https://github.com/wcwjdxt/ArtSense/releases/tag/v1.2.2)
 [![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933.svg)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-0ea5e9.svg)](#环境要求)
 [![MCP](https://img.shields.io/badge/MCP%20Tools-11-7c3aed.svg)](#通用-mcp-工具一览11-个)
@@ -92,8 +92,8 @@ node install-antigravity.mjs
 
 ### 方式三：接入 DSH Desktop
 
-- **共用数据与服务**：只要 DSH Desktop 或独立画台任意一方监听 `127.0.0.1:18944`，另一方及 MCP Server 都会自动检测并复用同一份数据目录、作品库与模型档案。
-- **独立使用**：未打开 DSH Desktop 时，在画台 **设置 → AI 角色与服务** 配置任意 OpenAI 兼容 API（内置 **DeepSeek / Gemini / OpenRouter / 本地 Ollama** 一键模板）即可完整运行全部 5 个 AI 角色。
+- **共用数据与服务**：默认连接 `127.0.0.1:18944`。显式设置 `ARTSENSE_DATA_DIR` 时，MCP 会核对运行中的画台数据目录，不一致或旧版服务无法核对时会停止调用。
+- **独立使用**：未打开 DSH Desktop 时，在画台 **设置 → AI 角色与服务** 配置任意 OpenAI 兼容 API（内置 **DeepSeek / Gemini / OpenRouter / 本地 Ollama** 一键模板）后可分别测试 5 个 AI 角色。文本测试只检查文字响应，读图测试经确认后会发送一张合成黑白图，可能产生 API 费用。
 
 ### 方式四：接入其他 MCP Agent（Codex / Claude Code / Cursor / Cline 等）
 
@@ -118,7 +118,7 @@ node install-antigravity.mjs
 
 ## 页面功能介绍
 
-启动后访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`（沿用历史兼容路由）即可进入五大核心页面。API 与 MCP 一律直连 `http://127.0.0.1:18944`；若用 `localhost` 打开页面，服务会以 **307** 跳到 `127.0.0.1`（保留 POST 方法与请求体）。
+启动后访问 `http://127.0.0.1:18944/plugins/dsh-studio/index.html`（沿用历史兼容路由）即可进入五大核心页面。API 与 MCP 默认直连 `http://127.0.0.1:18944`；若用 `localhost` 打开页面，服务会以 **307** 跳到 `127.0.0.1`（保留 POST 方法与请求体）。
 
 | 页面模块 | 核心能力说明 |
 | :--- | :--- |
@@ -155,12 +155,20 @@ node install-antigravity.mjs
 | `COMFYUI_URL` | ComfyUI 接口地址（默认 `http://127.0.0.1:8188`，支持本机自定义端口或远程主机） |
 | `COMFYUI_ROOT` | 本机 ComfyUI 整合包根目录（如秋叶整合包目录，用于画台自动拉起 ComfyUI） |
 | `COMFYUI_START_CMD` | 自定义 ComfyUI 启动命令（支持带引号路径与 `.bat`/`.cmd` 自动包装；未写 `--port` 时自动补齐 `COMFYUI_URL` 端口） |
+| `ARTSENSE_PORT` | 独立画台端口，默认 18944。MCP 使用 `STUDIO_ADDR=127.0.0.1:端口`，自动启动时使用相同端口 |
 | `ARTSENSE_DATA_DIR` | 统一数据目录，让独立画台、DSH 与各 MCP 客户端共用同一份作品、模型档案与反馈 |
 | `ARTSENSE_ATLAS_DIR` / `ARTSENSE_PROMPT_BANK_DIR` | 可选的本地图鉴索引 / 提示词库目录，未配置时静默关闭 |
 
 ---
 
+## 收藏与生成
+
+- 收藏写入数据目录的 studio.sqlite。旧浏览器中的收藏编号首次打开时会合并到当前目录，保留原列表作为备份。使用多个数据目录时，请先用原来的地址和浏览器打开对应画台。已经被旧版覆盖的标记无法自动找回。
+- 主创作页点击生成后会先展示服务端方案，包括底模、LoRA、尺寸、数量和采样设置。返回调整不会提交生图任务，确认后复用该方案编号。提示强化和参考图分析可能在方案显示前执行。实验室、局部编辑和续改保持原流程。
+
 ## 隐私与安全说明
+
+- 更换独立 API 地址时，未重新填写的密钥会清空。地址不变时可以勾选清除密钥，已保存的空值会覆盖环境变量。局部编辑线上识别支持单次授权或记住当前服务与模型，更换接收方后需重新授权。
 
 - **100% 本地优先**：你的提示词、作品图、模型列表和数据库全部保存在本地数据目录（默认 `app/local-data/`，可用 `ARTSENSE_DATA_DIR` 指定），不会上传到任何第三方服务器。
 - **云端接口仅在自选时联网**：配置云端 AI 接口后，提示词与参考图仅发送给你自行选择的模型服务商，用于扩写、视觉识别等能力；不配置时全部核心生图能力都在本机完成。
@@ -187,10 +195,9 @@ node install-antigravity.mjs
 
 ---
 
-## 已知限制（v1.2.1）
+## 已知限制（v1.2.2）
 
 - **通用放大模型真机实测**：`upscale_models` 路线（4× / 2× / 1.5× 精确缩放与执行前模型复核）已通过完整单元测试与代码核验；因发版实测机 ComfyUI 未安装通用放大模型，真机冒烟仅完整验证了 SeedVR2 超分路线。
-- **主创作页提交前自动 `/plan`**：主创作页在点击生成前暂未自动请求后端 `/plan` 预演，实验室与创作页提交前显示的步数/加速仍以本机策略预估（带参考标识）为准，实际执行参数以服务端规划为准。
 
 ---
 

@@ -361,7 +361,7 @@ test('局部编辑系列默认「自动」，四个系列可选，且「自动�
       renderRecord: {prompt: '一只猫在窗台', width: 1024, height: 1024},
       config: {width: 1024, height: 1024, prompt: '一只猫在窗台'},
     }, ui.S)])
-    SHELL.setLocalEdit({open: true, onlineConsent: true, family, mask, mode: mode || 'online', blockers: []})
+    SHELL.setLocalEdit({open: true, onlineConsent: true, target: {id:'test-target'}, family, mask, mode: mode || 'online', blockers: []})
     delete ui.S.c2Revision
     delete ui.S.c2LocalEdit
     // 局部改图走真实的「迭代输入」提交路径：没有输入文案时它会直接拒绝，不会发请求。
@@ -382,6 +382,7 @@ test('局部编辑系列默认「自动」，四个系列可选，且「自动�
   assert.equal(Object.prototype.hasOwnProperty.call(autoPlan.body, 'family'), false, '「自动」时请求体不能带 family')
   assert.equal(autoPlan.body.autoMask, true, '线上识别走 autoMask')
   assert.equal(autoPlan.body.editSource.id, 'img-parent')
+  assert.equal(autoPlan.body.visionTargetId, 'test-target')
 
   const mossBodies = await submitBody('moss')
   const mossPlan = mossBodies.find(entry => entry.route === 'plan')
@@ -599,4 +600,23 @@ test('首次自检跳转会滚到自检面板', async () => {
   await manage.mount(other, 'settings', {})
   const otherPanels = findAll(other, node => node.dataset && node.dataset.c2mPanel === 'onboarding')
   assert.equal(otherPanels[0].scrollIntoViewCalls, 0)
+})
+
+test('识图仅本次授权不持久化，模型改变后旧授权失效',async()=>{
+  const view=loadUi({controls:true})
+  const shell=view.C2Shell.__test
+  const key='dsh-studio-online-local-consent'
+  view.localStorage.setItem(key,'1')
+  let id='a'
+  view.installApi(()=>({visionTarget:{id,host:'test.invalid',model:'demo'}}))
+  await shell.handleAction('refresh-vision')
+  assert.equal(shell.localEditState().onlineConsent,false)
+  shell.handleAction('grant-online-once')
+  assert.equal(shell.localEditState().once,true)
+  assert.equal(view.localStorage.getItem(key),'1')
+  shell.handleAction('grant-online-consent')
+  assert.equal(view.localStorage.getItem(key),'a')
+  id='b'
+  await shell.handleAction('refresh-vision')
+  assert.equal(shell.localEditState().onlineConsent,false)
 })

@@ -24,7 +24,7 @@ import {validateGeneration} from './lib/guard.mjs'
 import {writeJsonAtomic} from './lib/util.mjs'
 import {createModelService} from './lib/p2-service.mjs'
 import {latentSelector,exposeSize} from './lib/c2-size.mjs'
-import {buildProfiles} from './lib/c2-profiles.mjs'
+import {buildProfiles,validateLatentSize} from './lib/c2-profiles.mjs'
 import {enhancePrompt} from './lib/c2-enhance.mjs'
 import {expandSlots} from './lib/v2-expand.mjs'
 import {bindSelection,inspectBindings} from './lib/p2-binding.mjs'
@@ -2246,7 +2246,7 @@ export function studio({
    try{recalled=attachDailyBest(recalled,read(path.join(root,'studio-daily-state.json')),jobs)}
    catch{}
   }
-  return {...issued,...(localEdit?{decision:structuredClone(d)}:{}),...(daily?{dailyGuide:daily.guide}:{}),...(Array.isArray(recalled)&&recalled.length?{dailyExperience:recalled}:{})}
+  return {...issued,preview:p.preview,...(localEdit?{decision:structuredClone(d)}:{}),...(daily?{dailyGuide:daily.guide}:{}),...(Array.isArray(recalled)&&recalled.length?{dailyExperience:recalled}:{})}
  }
  async function prepareAuto(input){
   if(!record(input))throw Error('请求内容无效')
@@ -2269,6 +2269,9 @@ export function studio({
   if(!checked.ok)return blockedLocalEdit(checked.blockers)
   if(!buildAutoMaskFn){
    return blockedLocalEdit([{code:'auto_mask_unavailable',field:'mask',message:'自动选区服务不可用，请改用手动遮罩。'}])
+  }
+  if(input.visionTargetId!==undefined&&(!input.visionTargetId||input.visionTargetId!==v2Routes.visionTarget()?.id)){
+   throw Error('识图服务或模型已变更，请重新确认接收方后再试')
   }
   if(autoMaskInFlight)throw Error('自动选区正在识别，请稍候再试，勿重复提交。')
   autoMaskInFlight=true
@@ -2331,6 +2334,7 @@ export function studio({
     editSource:{source:checked.source.source,id:checked.source.id},
     mask:auto.mask,revision:workingRevision,
    }
+   delete working.visionTargetId
    delete working.autoMask
    delete working.target
    return prepareInternal(working,auto)
@@ -2729,6 +2733,7 @@ export function studio({
   // 手动把加速 LoRA 关掉或打开后，步数要跟着最终的图走。
   if(adaptation&&loras!==undefined)slots=settleSteps(applyVariables(workflow,slots,args).workflow,slots,adaptFamily,requestedSteps,workflow)
   const effective=applyVariables(workflow,slots,args).workflow
+  validateLatentSize(effective)
   if(pinned!==null){
    const remaining=bindSelection({graph:effective,models:modelList(),selection:pinned})
    if(remaining.changes.length)throw Error('最终提交图未忠实保留锁定模型，已拒绝')
@@ -2813,6 +2818,7 @@ export function studio({
    parameters,modelSelection:pinned,modelApplied:pinned!==null,modelReasons,modelChanges,modelProtocol,
    negative,
    ...(stepsUsed!==undefined?{steps:stepsUsed}:{}),
+   preview:{base:findBaseNode(effective)?.name||pinned?.baseId||'',loras:signatureLoras,width:sizeWidth,height:sizeHeight},
    planSignature:planFingerprint({
     family,workflow:id,baseId:pinned?.baseId??familyTrace?.baseId??null,
     loras:signatureLoras,steps:stepsUsed,accelerated,
@@ -3372,6 +3378,7 @@ export function studio({
   const runFeature=v2Runtime.run
   studioApi.studioFeature=(key,data)=>{
    if(key==='settings'&&record(data)){
+    if(['favorites','favorites-import','favorite-set'].includes(data.action))return memory.favorites(data)
     if(data.action==='onboarding'){
      onboardingKeys(data,['action'],'自检请求')
      return onboarding.check()

@@ -1,3 +1,4 @@
+import { latentMultiple } from './c2-size.mjs'
 import { adaptProfiles } from './c2-adapt.mjs'
 import { accelerationVerdict } from './b3-plan.mjs'
 // 步数与「Turbo 底模」两个规则必须和后端规划共用同一份实现：
@@ -291,7 +292,7 @@ function selectorResolution(active, graph) {
   const aspectValue = inputs.aspect_ratio ?? inputs.ratio ?? inputs.aspect
   const mpValue = inputs.megapixels ?? inputs.megapixel ?? inputs.mp
   const multipleRaw = inputs.multiple ?? inputs.multiple_of ?? inputs.round_to
-  const multiple = normalizedMultiple(multipleRaw)
+  const multiple = latentMultiple(latent.node, normalizedMultiple(multipleRaw))
   const aspect = aspectRatioOf(typeof aspectValue === 'string' ? aspectValue : '')
   const megapixels = megapixelsOf(mpValue)
   const dimensions = aspect && megapixels !== null ? resolutionFor(aspect, megapixels, multiple ?? 8) : null
@@ -515,12 +516,25 @@ function classifyLoraAcceleration(name, loras, baseFamily) {
   return { verified: true, reason: '' }
 }
 
+export function validateLatentSize(graph) {
+  for (const {node} of activeGraphNodes(graph)) {
+    if (node.class_type !== 'EmptyFlux2LatentImage') continue
+    const step = latentMultiple(node)
+    for (const value of [node.inputs.width, node.inputs.height]) {
+      if (Number.isInteger(value) && value % step !== 0) {
+        throw Error('此工作流的宽高必须为 ' + step + ' 的倍数，请调整尺寸后再生成')
+      }
+    }
+  }
+}
+
 function workflowSizeAndMultiple(slots, active, slotWidth, slotHeight) {
   const selected = selectorResolution(active, Object.fromEntries(active.map(({ id, node }) => [id, node])))
   const latent = latentResolution(active)
   const slotMultiple = normalizedMultiple(resolveParameterSlot(slots, 'width')?.step)
     ?? normalizedMultiple(resolveParameterSlot(slots, 'height')?.step)
-  const multiple = selected.multiple ?? latent.multiple ?? slotMultiple ?? null
+  const grid = selected.multiple ?? latent.multiple ?? slotMultiple ?? null
+  const multiple = active.reduce((step, {node}) => latentMultiple(node, step), grid)
   const width = slotWidth ?? selected.width ?? latent.width
   const height = slotHeight ?? selected.height ?? latent.height
   return { width, height, multiple }

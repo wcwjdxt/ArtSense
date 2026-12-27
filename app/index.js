@@ -1,3 +1,4 @@
+import {dataIdentity} from './lib/data-identity.mjs'
 import {createHash} from 'node:crypto'
 import path from 'node:path'
 import {createService, localService, ensureDataDir, resolveComfyUrl} from './service.js'
@@ -43,6 +44,7 @@ function studioDataRoot(s){
  return explicit||ensureDataDir()
 }
 export function handler(s,allowed,service=s?.service||(s?.root&&path.resolve(s.root)!==path.resolve(ensureDataDir())?createService({baseUrl:resolveComfyUrl(),dataRoot:s.root}):localService)){
+ const dataDirId=dataIdentity(studioDataRoot(s))
  const folder=path.join(studioDataRoot(s),'references')
  const manifest=path.join(folder,'index.json')
  let referenceCache=null
@@ -59,6 +61,7 @@ export function handler(s,allowed,service=s?.service||(s?.root&&path.resolve(s.r
   }
   try{
    if(!allowed(req)||req.headers['sec-fetch-site']==='cross-site')return reply(403,{error:'仅限本机'})
+   if(req.headers['x-artsense-data']&&req.headers['x-artsense-data']!==dataDirId)return reply(409,{error:'画台数据目录已变更，请核对 ARTSENSE_DATA_DIR'})
    const url=new URL(req.url,'http://localhost'),q=url.searchParams
    let r
    if(url.pathname==='/api/discover')r='discover'
@@ -100,7 +103,7 @@ export function handler(s,allowed,service=s?.service||(s?.root&&path.resolve(s.r
        }
       }catch{}
      }
-     return reply(200,{...await service.status(),independent:typeof s.start==='function',dailyReview})
+     return reply(200,{...await service.status(),dataDirId,independent:typeof s.start==='function',dailyReview})
     }
     if(r==='state')return reply(200,s.state())
     if(r==='search')return reply(200,s.search(q.get('type'),q.get('q')||''))
@@ -228,6 +231,7 @@ export function handler(s,allowed,service=s?.service||(s?.root&&path.resolve(s.r
      const manualMask=(data.mask!==undefined&&data.mask!==null&&data.mask!=='')
       ||(revision.mask!==undefined&&revision.mask!==null&&revision.mask!=='')
      if(data.autoMask===true&&!manualMask){
+      if(req.headers.origin&&!data.visionTargetId)throw Error('请刷新画台并确认识图接收方')
       if(typeof s.prepareAuto!=='function')throw Error('自动选区服务未启用，请改用手动遮罩。')
       // 自动选区会调用视觉 AI，只同步列表，不整条重试，免得重复计费。
       await s.refreshLoaderFiles?.()

@@ -356,3 +356,30 @@ test('B-07 modelSelection 锁定路径的签名与提交图仍然按档案绑定
     closeStudio(app, root)
   }
 })
+
+test('MOSS 旧模板按实际节点对齐，2:3 预览与提交图一致', async () => {
+  const {app, root, submitted} = mountStudio()
+  try {
+    const file = path.join(root,'workflows','studio23-moss.schema.json')
+    fs.writeFileSync(file, readText(file).replaceAll('"step": 16','"step": 8'))
+    const profiles = app.c2Profiles()
+    const moss = profiles.find(p=>p.id==='studio23-moss')
+    assert.equal(moss.parameters.width.multiple,16)
+    assert.equal(moss.parameters.height.multiple,16)
+    assert.equal(profiles.find(p=>p.id==='studio23-krea2').parameters.width.multiple,8)
+    await import('../ui/c2-policy.js')
+    const {width,height}=globalThis.Policy.dimensions('2:3',1,moss.parameters.width.multiple)
+    assert.equal(width%16,0)
+    assert.equal(height%16,0)
+    const input={prompt:'一只白色瓷杯',project:'studio',workflow:moss.id,count:1}
+    assert.throws(()=>app.prepare({...input,width:816,height:1224}),/16/)
+    const plan=app.prepare({...input,width,height})
+    assert.equal(plan.preview.width,width)
+    assert.equal(plan.preview.height,height)
+    app.start({planId:plan.planId,project:'studio',session:'ui'})
+    await waitForSubmit(submitted)
+    const node=Object.values(submitted[0]).find(n=>n.class_type==='EmptyFlux2LatentImage')
+    assert.equal(node.inputs.width,width)
+    assert.equal(node.inputs.height,height)
+  } finally { closeStudio(app,root) }
+})
